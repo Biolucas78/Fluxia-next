@@ -110,16 +110,12 @@ export default function WhatsAppImportModal({ onOrdersImported, onClose, existin
                 indicadorIe: parseInt(cd.contribuinte),
                 ie: cd.ie,
                 numeroDocumento: cd.numeroDocumento,
-                telefones: {
-                  celular: cd.celular
-                },
+                // Celular fica no nível principal do contato no Bling (dentro de `telefones` o Bling ignora)
+                celular: cd.celular,
                 email: cd.email,
                 endereco: {
                   geral: cd.endereco.geral
                 },
-                dadosAdicionais: {
-                  codigoRegimeTributario: parseInt(cd.codigoRegimeTributario)
-                }
               };
 
               const response = await fetch('/api/bling/customers', {
@@ -133,7 +129,9 @@ export default function WhatsAppImportModal({ onOrdersImported, onClose, existin
 
               const result = await response.json();
               if (response.ok && result.data && result.data.id) {
+                // Ao criar, o Bling devolve só o ID — grava junto os dados enviados (senão o cadastro fica sem nome)
                 await setDoc(doc(db, 'bling_customers', String(result.data.id)), {
+                  ...payload,
                   ...result.data,
                   updatedAt: Date.now()
                 }, { merge: true });

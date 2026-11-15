@@ -86,7 +86,6 @@ function buildBlingPayload(data: any, edits: RecurrenceEdits) {
     indicadorIe,
     telefone: data.telefone || '',
     celular: edits.phone,
-    telefones: { celular: edits.phone },
     email: data.email || '',
     endereco: {
       geral: {
@@ -98,9 +97,6 @@ function buildBlingPayload(data: any, edits: RecurrenceEdits) {
         numero: data.endereco?.geral?.numero || data.endereco?.numero || '',
         complemento: data.endereco?.geral?.complemento || data.endereco?.complemento || '',
       },
-    },
-    dadosAdicionais: {
-      codigoRegimeTributario: parseInt(data.dadosAdicionais?.codigoRegimeTributario || data.codigoRegimeTributario || '0'),
     },
   };
 }

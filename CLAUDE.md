@@ -152,6 +152,14 @@ Fluxia-next/
 - Variações como "moído", "Moido", "moido" são normalizadas para "Moido"
 - "Graos", "grãos", "graos" → "Graos"
 
+### Cadastro de clientes no Bling (API v3 de contatos, 2026-11)
+Testado direto na API — a IA do Bling chegou a indicar campos que não funcionam:
+- **`POST /contatos` devolve só `{ data: { id } }`**. Gravar isso em `bling_customers` gera cadastro sem nome (era o "conflito" de salvar no Bling e ter que sincronizar os 10 últimos). Clientes (`handleSaveCustomer`) agora faz `GET /contatos/{id}` logo depois de salvar e grava o cadastro completo; `WhatsAppImportModal` grava `{...payload, ...result.data}`.
+- **`celular`/`telefone` são campos do nível principal** do contato. `telefones: { celular }` é ignorado.
+- **PUT substitui o contato inteiro** — campo não enviado pode ser apagado (por isso Clientes reenvia o `telefone` fixo atual).
+- **Regime tributário do cliente NÃO é gravável nem legível pela API**: PUT com `codigoRegimeTributario` (topo ou em `dadosAdicionais`) ou `regimeTributario` volta 204 e é ignorado; o GET nunca traz o campo. O regime é só exibido como referência (vindo da Receita) e precisa ser marcado na tela do Bling.
+- **Consulta de CNPJ** (`publica.cnpj.ws`, em `app/clientes/page.tsx`): nome fantasia fica em `estabelecimento.nome_fantasia` (não no topo); IE = a ativa do estado da empresa (`pickInscricaoEstadual`); regime via `simples.mei`/`simples.simples` (`regimeFromCNPJ`); `endereco` recebe só tipo+logradouro (número/complemento nos campos próprios, senão o Bling repete o número). Contribuinte vem "1 - Contribuinte de ICMS" (com aviso se faltar IE) — com `indicadorIe` 9 a IE não é enviada.
+
 ### Reimpressão de DANFE e boleto (2026-11)
 - **DANFE do Bling**: `GET /nfe/documento/{chaveAcesso}?formato=pdf` (não `/nfe/{id}/documento`, que nem existe). O PDF vem **comprimido em gzip, em base64**, dentro de `data[0].conteudo` — precisa `zlib.gunzipSync()` antes de usar, senão o arquivo não abre. Implementado em `app/api/bling/nfe-danfe/route.ts`; usa `order.invoiceKey` (chaveAcesso) direto — se só tiver `invoiceNumber`, busca a chave antes via `GET /nfe?numero=`. Retorna `pdfBase64` já descomprimido (nunca um link — diferente da Frenet/Correios).
 - **2ª via de boleto do Sicoob**: `GET /cobranca-bancaria/v3/boletos/segunda-via?numeroCliente=&codigoModalidade=1&numeroContaCorrente=&nossoNumero=&gerarPdf=true`, retorna `resultado.pdfBoleto` em base64 — **confirmado funcionando em produção**. Implementado em `app/api/sicoob/boleto-pdf/route.ts`.

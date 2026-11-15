@@ -34,7 +34,7 @@ const initialCustomerState = {
   fantasia: '',
   tipo: 'F',
   numeroDocumento: '',
-  codigoRegimeTributario: '0',
+  regimeReceita: '',
   contribuinte: '9',
   ie: '',
   isentoIE: false,
@@ -54,6 +54,23 @@ const initialCustomerState = {
     }
   }
 };
+
+// IE da consulta de CNPJ (publica.cnpj.ws): a ativa do estado da empresa; senão, qualquer ativa
+function pickInscricaoEstadual(est: any): string {
+  const ies: any[] = est?.inscricoes_estaduais || [];
+  const ativas = ies.filter(i => i.ativo !== false);
+  const doEstado = ativas.find(i => i.estado?.sigla === est?.estado?.sigla);
+  return (doEstado || ativas[0])?.inscricao_estadual || '';
+}
+
+// Regime pela consulta de CNPJ: MEI > Simples Nacional > Regime Normal.
+// Só referência: a API do Bling não grava o regime do contato (testado em 2026-11 — aceita o PUT e ignora
+// `codigoRegimeTributario` e `regimeTributario`), então ele precisa ser marcado na tela do Bling.
+function regimeFromCNPJ(data: any): string {
+  if (data?.simples?.mei === 'Sim') return 'MEI';
+  if (data?.simples?.simples === 'Sim') return 'Simples Nacional';
+  return data?.simples ? 'Regime Normal' : '';
+}
 
 /**
  * Remove acentos de uma string
@@ -143,7 +160,7 @@ export default function ClientesPage() {
         fantasia: customer.fantasia || '',
         tipo: customer.tipo || 'F',
         numeroDocumento: customer.numeroDocumento || '',
-        codigoRegimeTributario: String(customer.dadosAdicionais?.codigoRegimeTributario || customer.codigoRegimeTributario || '0'),
+        regimeReceita: customer.regimeReceita || '',
         contribuinte: String(customer.indicadorIe || customer.contribuinte || '9'),
         ie: customer.ie || '',
         isentoIE: customer.ie === 'ISENTO',
@@ -194,16 +211,14 @@ export default function ClientesPage() {
         numeroDocumento: currentCustomer.numeroDocumento,
         ie: parseInt(currentCustomer.contribuinte) === 9 ? '' : (currentCustomer.isentoIE ? 'ISENTO' : currentCustomer.ie),
         indicadorIe: parseInt(currentCustomer.contribuinte),
-        telefones: {
-          celular: currentCustomer.celular
-        },
+        // Celular fica no nível principal do contato no Bling (dentro de `telefones` o Bling ignora)
+        celular: currentCustomer.celular,
+        // O modal não edita o telefone fixo; reenvia o atual pra edição não apagá-lo no Bling
+        telefone: customers.find(c => String(c.id) === currentCustomer.id)?.telefone || '',
         email: currentCustomer.email,
         endereco: {
           geral: currentCustomer.endereco.geral
         },
-        dadosAdicionais: {
-          codigoRegimeTributario: parseInt(currentCustomer.codigoRegimeTributario)
-        }
       };
 
       const isEditing = !!currentCustomer.id;
@@ -231,17 +246,28 @@ export default function ClientesPage() {
         await relinkBlingCustomer(currentCustomer.id, result.resolvedId, result.data, oldData);
       }
 
-      // Atualiza localmente para feedback imediato na UI
-      if (result.data && result.data.id) {
-        await setDoc(doc(db, 'bling_customers', String(result.data.id)), {
-          ...result.data,
+      // Sincroniza na hora só este cliente: ao criar, o Bling devolve apenas o ID, então busca o cadastro
+      // completo e grava no Fluxia (dispensa "sincronizar os últimos" antes de lançar o pedido)
+      const savedId = String(result.resolvedId || result.data?.id || currentCustomer.id || '');
+      if (savedId) {
+        let fullData: any = null;
+        for (let attempt = 0; attempt < 2 && !fullData; attempt++) {
+          if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1500));
+          const detailRes = await fetch(`/api/bling/customers/${savedId}`, { headers: { 'Authorization': `Bearer ${token}` } });
+          const detail = await detailRes.json().catch(() => ({}));
+          if (detailRes.ok && detail.data?.id) fullData = detail.data;
+        }
+        await setDoc(doc(db, 'bling_customers', savedId), {
+          // Se a busca falhar, grava pelo menos o que foi enviado (nunca um cadastro só com o ID)
+          ...(fullData || { ...payload, id: Number(savedId) || savedId }),
           mostrarNoMapa: currentCustomer.mostrarNoMapa,
           participaRecorrencia: currentCustomer.participaRecorrencia,
           updatedAt: Date.now()
         }, { merge: true });
+        if (!fullData) toast('Salvo no Bling. Não consegui buscar o cadastro completo — os dados enviados foram gravados no Fluxia.', { icon: '⚠️' });
       }
 
-      toast.success(`Cliente ${isEditing ? 'atualizado' : 'criado'} com sucesso no Bling!`);
+      toast.success(`Cliente ${isEditing ? 'atualizado' : 'criado'} no Bling e sincronizado no Fluxia!`);
       setIsModalOpen(false);
     } catch (error: any) {
       console.error('Error saving customer:', error);
@@ -461,28 +487,30 @@ export default function ClientesPage() {
   const handleUsarDadosCNPJ = () => {
     if (!cnpjResult) return;
     const est = cnpjResult.estabelecimento || {};
-    const ie = est.inscricoes_estaduais?.[0]?.inscricao_estadual || '';
     const telefone = est.ddd1 && est.telefone1 ? `(${est.ddd1}) ${est.telefone1}` : '';
     const cep = (est.cep || '').replace(/\D/g, '');
-    const logradouro = est.logradouro || '';
-    const numero = est.numero || '';
-    const complemento = est.complemento || '';
     handleOpenModal({
       nome: cnpjResult.razao_social || '',
-      fantasia: cnpjResult.nome_fantasia || '',
+      // Nome fantasia vem no estabelecimento, não no topo da resposta
+      fantasia: est.nome_fantasia || cnpjResult.nome_fantasia || '',
       tipo: 'J',
       numeroDocumento: cnpjInput.replace(/\D/g, ''),
       email: est.email || '',
       celular: telefone,
-      ie: ie,
-      isentoIE: !ie,
+      ie: pickInscricaoEstadual(est),
+      isentoIE: false,
+      // Maioria dos clientes CNPJ é contribuinte de ICMS
+      contribuinte: '1',
+      regimeReceita: regimeFromCNPJ(cnpjResult),
       endereco: {
         geral: {
           cep, uf: est.estado?.sigla || '',
           municipio: est.cidade?.nome || '',
           bairro: est.bairro || '',
-          endereco: logradouro ? `${logradouro}, ${numero}${complemento ? ' - ' + complemento : ''}` : '',
-          numero, complemento,
+          // Só a rua — número e complemento vão nos campos próprios (senão o Bling repete o número)
+          endereco: [est.tipo_logradouro, est.logradouro].filter(Boolean).join(' '),
+          numero: est.numero || '',
+          complemento: est.complemento || '',
         }
       }
     });
@@ -646,7 +674,8 @@ export default function ClientesPage() {
                           { label: 'Endereço', value: cnpjResult.estabelecimento?.logradouro ? `${cnpjResult.estabelecimento.logradouro}, ${cnpjResult.estabelecimento.numero || 'S/N'}` : '' },
                           { label: 'Bairro', value: cnpjResult.estabelecimento?.bairro },
                           { label: 'Cidade/UF', value: cnpjResult.estabelecimento?.cidade?.nome && cnpjResult.estabelecimento?.estado?.sigla ? `${cnpjResult.estabelecimento.cidade.nome}/${cnpjResult.estabelecimento.estado.sigla}` : '' },
-                          { label: 'Insc. Estadual', value: cnpjResult.estabelecimento?.inscricoes_estaduais?.[0]?.inscricao_estadual || (cnpjResult.estabelecimento?.inscricoes_estaduais?.length === 0 ? 'Isento' : '') },
+                          { label: 'Insc. Estadual', value: pickInscricaoEstadual(cnpjResult.estabelecimento) || 'Nenhuma ativa' },
+                          { label: 'Regime Tributário', value: regimeFromCNPJ(cnpjResult) },
                         ].filter(i => i.value).map(item => (
                           <div key={item.label} className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl">
                             <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-0.5">{item.label}</p>
@@ -907,14 +936,14 @@ export default function ClientesPage() {
                         <div className="flex gap-2">
                           <button 
                             type="button"
-                            onClick={() => setCurrentCustomer({...currentCustomer, tipo: 'F'})}
+                            onClick={() => setCurrentCustomer({...currentCustomer, tipo: 'F', ...(currentCustomer.id ? {} : { contribuinte: '9' })})}
                             className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition-all border ${currentCustomer.tipo === 'F' ? 'bg-primary border-primary text-white shadow-md shadow-primary/20' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'}`}
                           >
                             Física
                           </button>
                           <button 
                             type="button"
-                            onClick={() => setCurrentCustomer({...currentCustomer, tipo: 'J'})}
+                            onClick={() => setCurrentCustomer({...currentCustomer, tipo: 'J', isentoIE: false, ...(currentCustomer.id ? {} : { contribuinte: '1' })})}
                             className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition-all border ${currentCustomer.tipo === 'J' ? 'bg-primary border-primary text-white shadow-md shadow-primary/20' : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'}`}
                           >
                             Jurídica
@@ -963,17 +992,11 @@ export default function ClientesPage() {
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="space-y-1">
-                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Código de Regime Tributário</label>
-                        <select 
-                          value={currentCustomer.codigoRegimeTributario}
-                          onChange={(e) => setCurrentCustomer({...currentCustomer, codigoRegimeTributario: e.target.value})}
-                          className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl py-2.5 px-4 text-sm focus:ring-primary focus:border-primary outline-none transition-all"
-                        >
-                          <option value="0">Não definido</option>
-                          <option value="1">Simples Nacional</option>
-                          <option value="2">Regime normal</option>
-                          <option value="3">MEI</option>
-                        </select>
+                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Regime Tributário (Receita)</label>
+                        <div className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl py-2.5 px-4 text-sm text-slate-700 dark:text-slate-200">
+                          {currentCustomer.regimeReceita || <span className="text-slate-400">Use &quot;Consultar CNPJ&quot; para ver</span>}
+                        </div>
+                        <p className="text-[11px] text-slate-500">O Bling não aceita o regime pela API — marque no cadastro do Bling depois de salvar.</p>
                       </div>
                       <div className="space-y-1">
                         <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Contribuinte</label>
@@ -986,6 +1009,11 @@ export default function ClientesPage() {
                           <option value="2">2 - Contribuinte isento de cadastro</option>
                           <option value="9">9 - Não contribuinte</option>
                         </select>
+                        {currentCustomer.contribuinte === '1' && !currentCustomer.ie.trim() && (
+                          <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                            Contribuinte de ICMS precisa da Inscrição Estadual — preencha a IE ou mude para &quot;9 - Não contribuinte&quot;.
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>
