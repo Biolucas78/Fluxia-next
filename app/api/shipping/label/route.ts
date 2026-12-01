@@ -4,6 +4,7 @@ import { getTotalExpressAuthHeader, TOTAL_EXPRESS_URL, TOTAL_EXPRESS_SENDER_ID, 
 import { generateTexLabelPdf } from '@/lib/tex-label';
 import { texLabelCache } from '@/lib/texLabelCache';
 import { frenetLabelCache } from '@/lib/frenetLabelCache';
+import { buildShipmentItems, type ShipmentItemsResult } from '@/lib/shipment-items';
 
 const CORREIOS_USER = process.env.CORREIOS_USER;
 const CORREIOS_TOKEN = process.env.CORREIOS_ACCESS_CODE;
@@ -150,7 +151,7 @@ async function generateTotalExpressLabel(order: any, origin: any, destCpfCnpj: s
   return { awb, rota, docFiscalType: temNF ? 'nfe' : 'dce' };
 }
 
-async function generateCorreiosLabel(order: any, selectedOption: any, token: string, origin: any, destCpfCnpj: string, destCep: string, totalWeightKg: number) {
+async function generateCorreiosLabel(order: any, selectedOption: any, token: string, origin: any, destCpfCnpj: string, destCep: string, totalWeightKg: number, shipment: ShipmentItemsResult) {
   // 1. Extrair e formatar o código do serviço (ex: "03220")
   const serviceCode = selectedOption.id.toString().replace(/\D/g, '').padStart(5, '0');
   
@@ -176,14 +177,13 @@ async function generateCorreiosLabel(order: any, selectedOption: any, token: str
   };
   const temNF = !!(order.invoiceKey && order.invoiceKey.length > 10);
 
-  const declaracaoConteudo = order.products
-    .filter((p: any) => p.name)
-    .map((p: any) => ({
-      descricao: p.name.substring(0, 50),
-      quantidade: p.quantity || 1,
-      valor: (parseFloat(order.insuranceValue || '0') / (order.products.length || 1)) || 1.0,
-      peso: (parseFloat(p.weight?.toString().replace(/\D/g, '') || '0') / 1000) * (p.quantity || 1)
-    }));
+  // `valor` é o valor UNITÁRIO do item (schema oficial: "Valor Unitário do Item") — os
+  // Correios multiplicam pela quantidade na DACE.
+  const declaracaoConteudo = shipment.items.map(item => ({
+    descricao: item.name.substring(0, 60),
+    quantidade: item.quantity,
+    valor: Math.max(0.01, item.unitValue)
+  }));
 
   if (declaracaoConteudo.length === 0) {
     throw new Error('Declaração de conteúdo obrigatória para os Correios');
@@ -502,9 +502,20 @@ export async function POST(req: Request) {
       });
     }
 
+    // Itens da declaração/pedido (NF do Bling quando houver; senão produtos do Fluxia com
+    // preço unitário = total ÷ quantidade). Usa o valor REAL da mercadoria (rawOrder), que
+    // independe de o usuário ter escolhido emitir com ou sem seguro.
+    const goodsValue = parseFloat(String(rawOrder.invoiceValue || rawOrder.insuranceValue || '0')) || 0;
+    const shipment: ShipmentItemsResult | null = selectedOption.provider === 'Total Express'
+      ? null
+      : await buildShipmentItems(order, goodsValue);
+    if (shipment) {
+      console.log(`Itens do envio (fonte: ${shipment.source === 'nf' ? 'NF Bling' : 'pedido Fluxia'}):`, JSON.stringify(shipment.items));
+    }
+
     if (selectedOption.provider === 'Correios') {
       const token = await getCorreiosToken();
-      const labelData = await generateCorreiosLabel(order, selectedOption, token, origin, destCpfCnpj, destCep, totalWeightKg);
+      const labelData = await generateCorreiosLabel(order, selectedOption, token, origin, destCpfCnpj, destCep, totalWeightKg, shipment!);
       
       // Construir a URL para download da etiqueta através do nosso proxy
       const labelUrl = labelData.idRecibo ? `/api/shipping/label/download?idRecibo=${labelData.idRecibo}` : null;
@@ -563,10 +574,10 @@ export async function POST(req: Request) {
           state_abbr: (order.addressDetails?.state || 'SP').trim().substring(0, 2).toUpperCase(),
           postal_code: destCep
         },
-        products: order.products.map((p: any) => ({
-          name: p.name.substring(0, 50),
-          quantity: p.quantity,
-          unitary_value: (parseFloat(order.insuranceValue || '0') / (order.products.length || 1)) || 1.0
+        products: shipment!.items.map(item => ({
+          name: item.name.substring(0, 50),
+          quantity: item.quantity,
+          unitary_value: Math.max(0.01, item.unitValue)
         })),
         volumes: {
           height: Math.max(4, order.boxDimensions?.height || 10),
@@ -716,9 +727,10 @@ export async function POST(req: Request) {
       const safeStr = (v: any, fallback: string, max: number) =>
         (typeof v === 'string' && v.trim() ? v.trim() : fallback).substring(0, max);
 
+      // orderValue = valor declarado pro seguro (zera quando o usuário emite sem seguro).
+      // Os itens e o Order.Value usam o valor real da mercadoria (shipment).
       const orderValue = Math.max(1, parseFloat(order.insuranceValue || '0') || 1);
-      const products = (order.products || []).filter((p: any) => p.name);
-      const perItemValue = orderValue / (products.length || 1);
+      const frenetShipment = shipment!;
 
       // Pós-cotação: a cotação exibida pro usuário (ShippingQuoteModal) vem da API legada
       // (api.frenet.com.br), mas a emissão via Whitelabel exige um SessionId gerado por ESTA
@@ -802,11 +814,16 @@ export async function POST(req: Request) {
           // Obrigatório pro oneclick apesar de a doc OpenAPI mostrar como opcional —
           // confirmado pelo suporte Frenet (sem isso, o pedido é recusado antes de criar).
           Created: new Date().toISOString(),
-          Value: orderValue,
-          Items: products.map((p: any) => ({
-            ProductName: (p.name || 'Produto').substring(0, 50),
-            Quantity: p.quantity || 1,
-            Price: perItemValue
+          Value: frenetShipment.totalValue,
+          // Price é o valor UNITÁRIO (o painel da Frenet multiplica pela quantidade). Peso
+          // unitário vai junto — sem ele, ao editar o pedido no painel a Frenet recalculava
+          // peso/altura da caixa com números estranhos.
+          Items: frenetShipment.items.map(item => ({
+            ProductName: item.name.substring(0, 50),
+            ...(item.sku ? { SKU: item.sku } : {}),
+            Quantity: item.quantity,
+            Price: Math.max(0.01, item.unitValue),
+            ...(item.unitWeightKg > 0 ? { Weight: item.unitWeightKg } : {})
           })),
           To: {
             Name: order.clientName,
@@ -838,7 +855,14 @@ export async function POST(req: Request) {
               AddressState: (origin.state_abbr || 'MG').toUpperCase()
             }
           },
-          ...(order.invoiceKey && order.invoiceKey.replace(/\D/g, '').length === 44 ? {
+          ...(frenetShipment.invoice?.key.length === 44 ? {
+            Invoice: {
+              Key: frenetShipment.invoice.key,
+              Number: frenetShipment.invoice.number,
+              ...(frenetShipment.invoice.series ? { Series: frenetShipment.invoice.series } : {}),
+              Value: frenetShipment.invoice.value
+            }
+          } : order.invoiceKey && order.invoiceKey.replace(/\D/g, '').length === 44 ? {
             Invoice: { Key: order.invoiceKey.replace(/\D/g, '') }
           } : {})
         },
@@ -1061,8 +1085,6 @@ export async function POST(req: Request) {
     const isNonCommercial = !order.invoiceKey;
     const orderValue = parseFloat(rawOrder.insuranceValue || rawOrder.invoiceValue || '1') || 1;
     const insuranceTotal = withInsurance ? Math.max(1, orderValue) : 0;
-    const productCount = order.products.length || 1;
-    const unitValue = (orderValue / productCount).toFixed(2);
 
     // Service IDs suportados pelo Pegaki (pontos multi-carrier: Loggi, Buslog, J&T, etc.)
     const PEGAKI_SERVICE_IDS = new Set([1, 2, 12, 17, 22, 27, 31, 33]);
@@ -1125,10 +1147,11 @@ export async function POST(req: Request) {
         postal_code: destCep,
         country_id: 'BR'
       },
-      products: order.products.map((p: any) => ({
-        name: p.name.substring(0, 50),
-        quantity: String(p.quantity || 1),
-        unitary_value: unitValue,
+      // unitary_value é por unidade — o Melhor Envio multiplica pela quantidade na declaração.
+      products: shipment!.items.map(item => ({
+        name: item.name.substring(0, 50),
+        quantity: String(item.quantity),
+        unitary_value: Math.max(0.01, item.unitValue).toFixed(2),
       })),
       volumes: [{
           height: Math.max(2, order.boxDimensions?.height || 10),
