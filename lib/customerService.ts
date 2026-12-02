@@ -38,35 +38,44 @@ function removeAccents(str: string): string {
   return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
-export async function enrichOrderDataAsync(order: any) {
+/**
+ * Baixa os clientes de `bling_customers` uma vez para casar vários pedidos.
+ * Nunca falha — em erro devolve lista vazia (o pedido segue sem casar com a base).
+ */
+export async function loadCustomersForMatching(): Promise<any[]> {
+  try {
+    const querySnapshot = await getDocs(collection(db, 'bling_customers'));
+    return querySnapshot.docs
+      .map(d => ({ id: d.id, ...d.data() as any }))
+      // Docs substituídos apontam para o cadastro certo (ver relinkBlingCustomer) — não usar
+      .filter(c => !c.substituidoPor);
+  } catch (error) {
+    console.error("Erro ao buscar clientes no Firestore:", error);
+    return [];
+  }
+}
+
+const normName = (s: string | undefined) => removeAccents((s || '').toLowerCase()).replace(/\s+/g, ' ').trim();
+
+export async function enrichOrderDataAsync(order: any, preloadedCustomers?: any[]) {
   let enrichedOrder = { ...order };
   let foundInDb = false;
 
   // 1. Try Local Firestore Database first
   try {
-    const customersRef = collection(db, 'bling_customers');
-    
-    // Fetch all customers for fuzzy matching (accent/case insensitive)
-    // For larger databases, this should be optimized, but for ~1000 it's fine
-    const querySnapshot = await getDocs(customersRef);
-    const allCustomers = querySnapshot.docs.map(d => ({ id: d.id, ...d.data() as any }));
+    const allCustomers = preloadedCustomers ?? await loadCustomersForMatching();
 
     const searchDoc = (order.cnpj || order.cpf || '').replace(/\D/g, '');
-    const searchName = removeAccents(order.clientName.toLowerCase());
+    const searchName = normName(order.clientName);
 
-    // Try to find the best match
-    const dbCustomer = allCustomers.find(c => {
-      // Match by document
-      if (searchDoc && c.numeroDocumento && c.numeroDocumento.replace(/\D/g, '') === searchDoc) return true;
-      
-      // Match by name or trade name (fantasia)
-      const cNome = removeAccents((c.nome || '').toLowerCase());
-      const cFantasia = removeAccents((c.fantasia || '').toLowerCase());
-      
-      return cNome === searchName || cFantasia === searchName || 
-             cNome.includes(searchName) || cFantasia.includes(searchName) ||
-             searchName.includes(cNome) || searchName.includes(cFantasia);
-    });
+    // 1º documento, 2º nome/fantasia idêntico, 3º um nome contém o outro.
+    // Nomes vazios ou muito curtos são ignorados: antes `"qualquer nome".includes("")` era verdadeiro,
+    // então todo cliente desconhecido "casava" com o primeiro cadastro sem fantasia (CLIENTES LOJA VIRTUAL).
+    const names = (c: any) => [normName(c.nome), normName(c.fantasia)].filter(n => n.length >= 4);
+    const dbCustomer =
+      (searchDoc ? allCustomers.find(c => c.numeroDocumento && String(c.numeroDocumento).replace(/\D/g, '') === searchDoc) : undefined) ||
+      (searchName.length >= 4 ? allCustomers.find(c => names(c).some(n => n === searchName)) : undefined) ||
+      (searchName.length >= 4 ? allCustomers.find(c => names(c).some(n => n.includes(searchName) || searchName.includes(n))) : undefined);
     
     if (dbCustomer) {
       foundInDb = true;

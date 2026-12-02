@@ -1,27 +1,58 @@
-import { GoogleGenAI, Type } from "@google/genai";
-import { enrichOrderDataAsync } from "./customerService";
+import { GoogleGenAI, Type, ThinkingLevel, type GenerateContentParameters, type GenerateContentResponse } from "@google/genai";
+import { enrichOrderDataAsync, loadCustomersForMatching } from "./customerService";
 import { cleanPhone } from "./parser";
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-// Tenta executar fn até 2 vezes. Em erro de rate-limit (429/503/congestionamento),
-// aguarda RETRY_DELAY ms antes de tentar novamente.
-const RETRY_DELAY = 6000; // 6 segundos
-async function withGeminiRetry<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (e: any) {
-    const msg = (e?.message || '').toLowerCase();
-    const isRateLimit = msg.includes('429') || msg.includes('quota') || msg.includes('rate') ||
-      msg.includes('overload') || msg.includes('unavailable') || msg.includes('congestion') ||
-      msg.includes('503') || msg.includes('resource_exhausted');
-    if (isRateLimit) {
-      console.warn(`[Gemini] Rate limit detectado, aguardando ${RETRY_DELAY / 1000}s antes de retry...`);
-      await sleep(RETRY_DELAY);
-      return await fn();
+// Modelos em ordem de preferência (plano gratuito). Medido em 2026-12 com o prompt real de pedidos:
+// 3.5-flash-lite ~1,5s, 3.1-flash-lite ~5s, 3.5-flash ~6s (pensando pouco) — o 3.5-flash com
+// "pensamento" padrão levava ~8s e era o mais congestionado ("modelo sobrecarregado").
+// Cada modelo tem fila própria no Google: se um estiver ocupado, passa na hora para o próximo.
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash'];
+// Modelos "lite" já respondem sem pensar; o flash normal pensa ~900 tokens se não for limitado.
+const LOW_THINKING_MODELS = new Set(['gemini-3.5-flash']);
+const CALL_TIMEOUT_MS = 25000;
+
+export const GEMINI_BUSY_MESSAGE =
+  'A IA do Google está sobrecarregada agora (plano gratuito). Tente de novo em alguns segundos ou use o preenchimento manual.';
+
+// Erros que valem tentar em outro modelo: ocupado, limite, fora do ar, tempo esgotado ou modelo descontinuado.
+function isRetryableGeminiError(e: any): boolean {
+  const msg = `${e?.status || ''} ${e?.message || ''} ${e?.name || ''}`.toLowerCase();
+  // ("rate limit" por extenso: "rate" sozinho casaria com "generateContent", presente em toda mensagem de erro)
+  return ['429', '500', '503', '504', '404', 'quota', 'rate limit', 'rate_limit', 'overload', 'unavailable', 'congestion',
+    'resource_exhausted', 'deadline', 'timeout', 'timed out', 'abort', 'not found', 'no longer available', 'internal',
+    'fetch failed', 'network'].some(k => msg.includes(k));
+}
+
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  params: Omit<GenerateContentParameters, 'model'>
+): Promise<GenerateContentResponse> {
+  for (let round = 0; round < 2; round++) {
+    for (const model of GEMINI_MODELS) {
+      try {
+        const t = Date.now();
+        const response = await ai.models.generateContent({
+          ...params,
+          model,
+          config: {
+            ...params.config,
+            ...(LOW_THINKING_MODELS.has(model) ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            httpOptions: { timeout: CALL_TIMEOUT_MS },
+          },
+        });
+        console.log(`[Gemini] ${model} respondeu em ${((Date.now() - t) / 1000).toFixed(1)}s`);
+        return response;
+      } catch (e: any) {
+        if (!isRetryableGeminiError(e)) throw e;
+        console.warn(`[Gemini] ${model} indisponível (${(e?.message || '').slice(0, 120)}), tentando o próximo...`);
+      }
     }
-    throw e;
+    // Todos ocupados: espera um pouco e faz mais uma rodada
+    if (round === 0) await sleep(3000);
   }
+  throw new Error(GEMINI_BUSY_MESSAGE);
 }
 
 export async function parseOrderWithGemini(text: string) {
@@ -37,9 +68,11 @@ export async function parseOrderWithGemini(text: string) {
   
   if (!sanitizedText) return null;
 
+  // Baixa a lista de clientes enquanto a IA trabalha (uma vez só, não uma vez por pedido)
+  const customersPromise = loadCustomersForMatching();
+
   try {
-    const model = withGeminiRetry(() => ai.models.generateContent({
-      model: "gemini-3.5-flash",
+    const model = generateWithFallback(ai, {
       contents: `Analise o seguinte texto contendo um ou mais pedidos de café e extraia as informações estruturadas em uma lista de pedidos.
     
     REGRAS DE INTERPRETAÇÃO (CRÍTICO):
@@ -170,7 +203,7 @@ export async function parseOrderWithGemini(text: string) {
           required: ["orders"]
         }
       }
-    }));
+    });
 
     const response = await model;
     console.log("Gemini response text:", response.text);
@@ -195,6 +228,7 @@ export async function parseOrderWithGemini(text: string) {
     
     // Enriquece pedidos sequencialmente (evita burst de chamadas simultâneas à API)
     if (parsed.orders) {
+      const customers = await customersPromise;
       const enrichedOrders = [];
       for (let i = 0; i < parsed.orders.length; i++) {
         const order = parsed.orders[i];
@@ -204,10 +238,12 @@ export async function parseOrderWithGemini(text: string) {
         };
 
         // Enrich with customer database and ViaCEP if fields are missing
-        let enriched = await enrichOrderDataAsync(sanitized);
+        let enriched = await enrichOrderDataAsync(sanitized, customers);
 
-        // If we have a raw address but missing structured data, use Gemini to extract it
-        if (enriched.address && (!enriched.number || !enriched.cpf || !enriched.cnpj)) {
+        // A leitura principal já traz número, complemento, CEP e documento. Só chama a IA de novo
+        // quando há endereço mas faltou o número (antes chamava sempre, porque todo cliente tem
+        // CPF *ou* CNPJ e a regra exigia os dois — dobrava o tempo e as chances de "ocupado").
+        if (enriched.address && !enriched.number) {
           const viaCepStreet = enriched.addressDetails?.street;
           const extracted = await parseAddressWithGemini(enriched.address, viaCepStreet);
 
@@ -230,9 +266,6 @@ export async function parseOrderWithGemini(text: string) {
         }
 
         enrichedOrders.push(enriched);
-
-        // Pausa entre pedidos para não saturar a API (exceto no último)
-        if (i < parsed.orders.length - 1) await sleep(300);
       }
       parsed.orders = enrichedOrders;
     }
@@ -258,8 +291,7 @@ export async function parseAddressWithGemini(addressString: string, viaCepStreet
     : '';
 
   try {
-    const response = await withGeminiRetry(() => ai.models.generateContent({
-      model: "gemini-3.5-flash",
+    const response = await generateWithFallback(ai, {
       contents: `Analise o seguinte endereço e extraia as informações estruturadas. Procure também por CPF ou CNPJ se estiverem presentes no texto do endereço.${contextPrompt}
       
       TEXTO: "${addressString}"
@@ -293,7 +325,7 @@ export async function parseAddressWithGemini(addressString: string, viaCepStreet
           required: ["number", "complement", "phone", "cnpj", "cpf", "cep"]
         }
       }
-    }));
+    });
 
     let rawText = response.text || '{}';
     rawText = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
