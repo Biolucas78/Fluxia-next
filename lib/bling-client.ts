@@ -40,6 +40,54 @@ export async function getValidBlingToken() {
   return tokens.access_token;
 }
 
+/**
+ * Cria um contato novo no Bling e grava o cadastro COMPLETO em bling_customers — mesmas regras do
+ * "Salvar" da página Clientes: IE só vai quando é contribuinte; o POST devolve só o ID, então busca
+ * o contato completo (GET) e grava ele (nunca um cadastro só com o ID).
+ * Devolve o ID criado ou lança erro com a mensagem do Bling.
+ */
+export async function createBlingCustomer(customer: any, token: string): Promise<string> {
+  const { db } = getFirebaseInstances();
+  const contribuinte = parseInt(customer.contribuinte) || 9;
+  const payload = {
+    nome: customer.nome,
+    fantasia: customer.fantasia,
+    tipo: customer.tipo,
+    situacao: 'A',
+    numeroDocumento: String(customer.numeroDocumento || '').replace(/\D/g, ''),
+    ie: contribuinte === 9 ? '' : (customer.isentoIE ? 'ISENTO' : customer.ie),
+    indicadorIe: contribuinte,
+    // Celular fica no nível principal do contato no Bling (dentro de `telefones` o Bling ignora)
+    celular: customer.celular,
+    email: customer.email,
+    endereco: { geral: customer.endereco?.geral || {} },
+  };
+
+  const response = await fetch('/api/bling/customers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.data?.id) {
+    throw new Error(result.error || 'Erro ao cadastrar cliente no Bling');
+  }
+
+  const savedId = String(result.data.id);
+  let fullData: any = null;
+  for (let attempt = 0; attempt < 2 && !fullData; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1500));
+    const detailRes = await fetch(`/api/bling/customers/${savedId}`, { headers: { 'Authorization': `Bearer ${token}` } });
+    const detail = await detailRes.json().catch(() => ({}));
+    if (detailRes.ok && detail.data?.id) fullData = detail.data;
+  }
+  await setDoc(doc(db, 'bling_customers', savedId), {
+    ...(fullData || { ...payload, id: Number(savedId) || savedId }),
+    updatedAt: Date.now(),
+  }, { merge: true });
+  return savedId;
+}
+
 // Campos que só o Fluxia guarda em bling_customers (a sincronização do Bling não os traz)
 const FLUXIA_ONLY_FIELDS = ['participaRecorrencia', 'mostrarNoMapa', 'contatoNome', 'tagsRecorrencia', 'observacaoRecorrencia', 'coordenadas'];
 

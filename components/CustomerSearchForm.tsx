@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Search, User, MapPin, Phone, Mail, Database, UserPlus, CheckCircle2, Loader2, X } from 'lucide-react';
+import { Search, User, MapPin, Phone, Mail, Database, UserPlus, CheckCircle2, Loader2, X, Building2, AlertCircle } from 'lucide-react';
 import { db } from '@/lib/firebase';
 import { collection, query, onSnapshot, orderBy } from 'firebase/firestore';
 import { toast } from 'react-hot-toast';
+import { fetchCnpj, cnpjToCustomer } from '@/lib/cnpj';
 
 interface CustomerSearchFormProps {
   initialData: {
@@ -18,6 +19,8 @@ interface CustomerSearchFormProps {
   };
   onConfirm: (customerData: any) => void;
   autoFocus?: boolean;
+  /** Consulta o CNPJ na Receita sozinho assim que houver 14 dígitos (cadastro de cliente novo no Bling) */
+  autoLookupCnpj?: boolean;
 }
 
 const initialCustomerState = {
@@ -30,6 +33,7 @@ const initialCustomerState = {
   contribuinte: '9',
   ie: '',
   isentoIE: false,
+  regimeReceita: '',
   celular: '',
   email: '',
   endereco: {
@@ -49,7 +53,7 @@ function removeAccents(str: string): string {
   return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
-export default function CustomerSearchForm({ initialData, onConfirm, autoFocus }: CustomerSearchFormProps) {
+export default function CustomerSearchForm({ initialData, onConfirm, autoFocus, autoLookupCnpj }: CustomerSearchFormProps) {
   const [customers, setCustomers] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState(initialData.clientName || '');
   const [selectedCustomer, setSelectedCustomer] = useState<any>(null);
@@ -57,6 +61,11 @@ export default function CustomerSearchForm({ initialData, onConfirm, autoFocus }
   const [isSearching, setIsSearching] = useState(true);
   const [showResults, setShowResults] = useState(false);
   const [currentCustomer, setCurrentCustomer] = useState<any>(initialCustomerState);
+  // Consulta de CNPJ na Receita (mesmo buscador da página Clientes)
+  const [cnpjStatus, setCnpjStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
+  const [cnpjMessage, setCnpjMessage] = useState('');
+  const [receitaAddress, setReceitaAddress] = useState<any>(null);
+  const lookedUpDoc = useRef<string | null>(null);
 
   // Fetch all customers once
   useEffect(() => {
@@ -217,6 +226,77 @@ export default function CustomerSearchForm({ initialData, onConfirm, autoFocus }
     onConfirm(updated);
   };
 
+  // Preenche com os dados da Receita: razão social, IE, contribuinte e regime sempre vêm de lá (são os da NF);
+  // fantasia, e-mail, telefone e endereço só se estiverem vazios — o endereço do pedido pode ser o de entrega.
+  const lookupCnpj = useCallback(async (base: any) => {
+    const docNum = String(base.numeroDocumento || '').replace(/\D/g, '');
+    if (docNum.length !== 14) return;
+    lookedUpDoc.current = docNum;
+    setCnpjStatus('loading');
+    setCnpjMessage('');
+    try {
+      const data = await fetchCnpj(docNum);
+      const r = cnpjToCustomer(data, docNum);
+      const fill = (cur: any, rec: any) => (String(cur || '').trim() ? cur : rec);
+      const curAddr = base.endereco?.geral || {};
+      const hasAddr = !!(String(curAddr.endereco || '').trim() || String(curAddr.cep || '').replace(/\D/g, ''));
+      const updated = {
+        ...base,
+        tipo: 'J',
+        numeroDocumento: docNum,
+        nome: r.nome || base.nome,
+        fantasia: fill(base.fantasia, r.fantasia),
+        email: fill(base.email, r.email),
+        celular: fill(base.celular, r.celular),
+        ie: r.ie,
+        isentoIE: false,
+        contribuinte: '1',
+        regimeReceita: r.regimeReceita,
+        endereco: {
+          geral: hasAddr
+            ? {
+                ...curAddr,
+                // Mesmo CEP: completa o que faltar com a Receita
+                ...(String(curAddr.cep || '').replace(/\D/g, '') === r.endereco.geral.cep
+                  ? Object.fromEntries(Object.entries(r.endereco.geral).map(([k, v]) => [k, fill((curAddr as any)[k], v)]))
+                  : {}),
+              }
+            : r.endereco.geral,
+        },
+      };
+      const sameCep = String(updated.endereco.geral.cep || '').replace(/\D/g, '') === r.endereco.geral.cep;
+      setReceitaAddress(sameCep ? null : r.endereco.geral);
+      setCurrentCustomer(updated);
+      onConfirm(updated);
+      setCnpjStatus('done');
+      const avisos = [
+        r.situacaoCadastral && String(r.situacaoCadastral).toUpperCase() !== 'ATIVA' ? `situação na Receita: ${r.situacaoCadastral}` : '',
+        !r.ie ? 'nenhuma IE ativa encontrada — confira se é contribuinte' : '',
+      ].filter(Boolean);
+      setCnpjMessage(avisos.length ? avisos.join(' · ') : 'Dados da Receita aplicados.');
+    } catch (e: any) {
+      setCnpjStatus('error');
+      setCnpjMessage(e.message || 'Erro ao consultar CNPJ.');
+    }
+  }, [onConfirm]);
+
+  // Consulta automática (cadastro novo no Bling marcado): uma vez por CNPJ
+  useEffect(() => {
+    if (!autoLookupCnpj || isSearching) return;
+    const docNum = String(currentCustomer.numeroDocumento || '').replace(/\D/g, '');
+    if (docNum.length === 14 && lookedUpDoc.current !== docNum && cnpjStatus !== 'loading') {
+      lookupCnpj(currentCustomer);
+    }
+  }, [autoLookupCnpj, isSearching, currentCustomer, cnpjStatus, lookupCnpj]);
+
+  const applyReceitaAddress = () => {
+    if (!receitaAddress) return;
+    const updated = { ...currentCustomer, endereco: { geral: { ...receitaAddress } } };
+    setCurrentCustomer(updated);
+    onConfirm(updated);
+    setReceitaAddress(null);
+  };
+
   if (isSearching) {
     return (
       <div className="flex items-center justify-center p-8">
@@ -335,12 +415,25 @@ export default function CustomerSearchForm({ initialData, onConfirm, autoFocus }
                 <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300">
                   {currentCustomer.tipo === 'J' ? 'CNPJ' : 'CPF'}
                 </label>
-                <input 
-                  type="text" 
-                  value={currentCustomer.numeroDocumento}
-                  onChange={(e) => updateField('numeroDocumento', e.target.value)}
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg py-2 px-3 text-xs outline-none focus:ring-1 focus:ring-primary"
-                />
+                <div className="flex gap-1">
+                  <input
+                    type="text"
+                    value={currentCustomer.numeroDocumento}
+                    onChange={(e) => updateField('numeroDocumento', e.target.value)}
+                    className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg py-2 px-3 text-xs outline-none focus:ring-1 focus:ring-primary"
+                  />
+                  {String(currentCustomer.numeroDocumento || '').replace(/\D/g, '').length === 14 && (
+                    <button
+                      type="button"
+                      onClick={() => lookupCnpj(currentCustomer)}
+                      disabled={cnpjStatus === 'loading'}
+                      title="Consultar CNPJ na Receita e preencher o cadastro"
+                      className="shrink-0 px-2 rounded-lg border border-primary/30 text-primary hover:bg-primary/5 disabled:opacity-50 flex items-center"
+                    >
+                      {cnpjStatus === 'loading' ? <Loader2 className="size-3.5 animate-spin" /> : <Building2 className="size-3.5" />}
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="space-y-1">
                 <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300">Inscrição Estadual (IE)</label>
@@ -374,6 +467,41 @@ export default function CustomerSearchForm({ initialData, onConfirm, autoFocus }
                 </div>
               </div>
             </div>
+
+            {currentCustomer.tipo === 'J' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300">Contribuinte (ICMS)</label>
+                  <select
+                    value={String(currentCustomer.contribuinte || '9')}
+                    onChange={(e) => updateField('contribuinte', e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg py-2 px-3 text-xs outline-none focus:ring-1 focus:ring-primary"
+                  >
+                    <option value="1">1 - Contribuinte de ICMS</option>
+                    <option value="2">2 - Contribuinte isento de IE</option>
+                    <option value="9">9 - Não contribuinte</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300">Regime tributário (Receita)</label>
+                  <div className="w-full bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-lg py-2 px-3 text-xs text-slate-600 dark:text-slate-300">
+                    {currentCustomer.regimeReceita || <span className="text-slate-400">Consulte o CNPJ para ver</span>}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {cnpjStatus !== 'idle' && (
+              <div className={`flex items-start gap-1.5 text-[11px] font-bold ${cnpjStatus === 'error' ? 'text-red-500' : cnpjStatus === 'loading' ? 'text-slate-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                {cnpjStatus === 'loading' ? <Loader2 className="size-3.5 animate-spin shrink-0" /> : cnpjStatus === 'error' ? <AlertCircle className="size-3.5 shrink-0" /> : <Building2 className="size-3.5 shrink-0" />}
+                <span>
+                  {cnpjStatus === 'loading' ? 'Consultando CNPJ na Receita…' : cnpjMessage}
+                  {cnpjStatus === 'done' && currentCustomer.regimeReceita && (
+                    <span className="text-amber-600 dark:text-amber-400"> · Marque o regime ({currentCustomer.regimeReceita}) na tela do Bling — a API não grava esse campo.</span>
+                  )}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* 2. Contato */}
@@ -404,6 +532,16 @@ export default function CustomerSearchForm({ initialData, onConfirm, autoFocus }
           {/* 3. Endereço */}
           <div className="space-y-4">
             <h4 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest border-b border-slate-100 dark:border-slate-700 pb-2">3. Endereço</h4>
+            {receitaAddress && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 p-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg text-[11px] text-amber-800 dark:text-amber-300">
+                <span className="flex-1">
+                  O endereço da Receita é outro: {receitaAddress.endereco}, {receitaAddress.numero} — {receitaAddress.bairro}, {receitaAddress.municipio}/{receitaAddress.uf} ({receitaAddress.cep}). Mantive o do pedido (pode ser o de entrega).
+                </span>
+                <button type="button" onClick={applyReceitaAddress} className="shrink-0 px-2 py-1 rounded-md bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 font-bold hover:border-primary hover:text-primary">
+                  Usar o da Receita
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div className="space-y-1">
                 <label className="text-[10px] font-bold text-slate-700 dark:text-slate-300">CEP</label>

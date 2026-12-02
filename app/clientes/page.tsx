@@ -5,6 +5,7 @@ import Sidebar from '@/components/Sidebar';
 import Header from '@/components/Header';
 import Login from '@/components/Login';
 import { getValidBlingToken, relinkBlingCustomer } from '@/lib/bling-client';
+import { fetchCnpj, cnpjToCustomer, pickInscricaoEstadual, regimeFromCNPJ } from '@/lib/cnpj';
 import { 
   User, 
   Search, 
@@ -55,22 +56,7 @@ const initialCustomerState = {
   }
 };
 
-// IE da consulta de CNPJ (publica.cnpj.ws): a ativa do estado da empresa; senão, qualquer ativa
-function pickInscricaoEstadual(est: any): string {
-  const ies: any[] = est?.inscricoes_estaduais || [];
-  const ativas = ies.filter(i => i.ativo !== false);
-  const doEstado = ativas.find(i => i.estado?.sigla === est?.estado?.sigla);
-  return (doEstado || ativas[0])?.inscricao_estadual || '';
-}
-
-// Regime pela consulta de CNPJ: MEI > Simples Nacional > Regime Normal.
-// Só referência: a API do Bling não grava o regime do contato (testado em 2026-11 — aceita o PUT e ignora
-// `codigoRegimeTributario` e `regimeTributario`), então ele precisa ser marcado na tela do Bling.
-function regimeFromCNPJ(data: any): string {
-  if (data?.simples?.mei === 'Sim') return 'MEI';
-  if (data?.simples?.simples === 'Sim') return 'Simples Nacional';
-  return data?.simples ? 'Regime Normal' : '';
-}
+// Consulta de CNPJ (IE ativa do estado, regime, fantasia do estabelecimento): ver lib/cnpj.ts
 
 /**
  * Remove acentos de uma string
@@ -469,13 +455,7 @@ export default function ClientesPage() {
     if (cnpj.length !== 14) { setCnpjError('CNPJ deve ter 14 dígitos.'); return; }
     setIsFetchingCNPJ(true); setCnpjResult(null); setCnpjError('');
     try {
-      const res = await fetch(`https://publica.cnpj.ws/cnpj/${cnpj}`);
-      if (!res.ok) {
-        if (res.status === 404) throw new Error('CNPJ não encontrado na base pública.');
-        if (res.status === 429) throw new Error('Limite de consultas atingido. Aguarde um momento.');
-        throw new Error('Erro ao consultar CNPJ (status ' + res.status + ').');
-      }
-      const data = await res.json();
+      const data = await fetchCnpj(cnpj);
       setCnpjResult(data);
     } catch (e: any) {
       setCnpjError(e.message || 'Erro ao consultar CNPJ.');
@@ -486,34 +466,8 @@ export default function ClientesPage() {
 
   const handleUsarDadosCNPJ = () => {
     if (!cnpjResult) return;
-    const est = cnpjResult.estabelecimento || {};
-    const telefone = est.ddd1 && est.telefone1 ? `(${est.ddd1}) ${est.telefone1}` : '';
-    const cep = (est.cep || '').replace(/\D/g, '');
-    handleOpenModal({
-      nome: cnpjResult.razao_social || '',
-      // Nome fantasia vem no estabelecimento, não no topo da resposta
-      fantasia: est.nome_fantasia || cnpjResult.nome_fantasia || '',
-      tipo: 'J',
-      numeroDocumento: cnpjInput.replace(/\D/g, ''),
-      email: est.email || '',
-      celular: telefone,
-      ie: pickInscricaoEstadual(est),
-      isentoIE: false,
-      // Maioria dos clientes CNPJ é contribuinte de ICMS
-      contribuinte: '1',
-      regimeReceita: regimeFromCNPJ(cnpjResult),
-      endereco: {
-        geral: {
-          cep, uf: est.estado?.sigla || '',
-          municipio: est.cidade?.nome || '',
-          bairro: est.bairro || '',
-          // Só a rua — número e complemento vão nos campos próprios (senão o Bling repete o número)
-          endereco: [est.tipo_logradouro, est.logradouro].filter(Boolean).join(' '),
-          numero: est.numero || '',
-          complemento: est.complemento || '',
-        }
-      }
-    });
+    const { situacaoCadastral, ...customerFromCnpj } = cnpjToCustomer(cnpjResult, cnpjInput);
+    handleOpenModal(customerFromCnpj);
     setShowCNPJPanel(false);
   };
 
@@ -644,7 +598,7 @@ export default function ClientesPage() {
                           <p className="text-base font-black text-slate-900 dark:text-white truncate">{cnpjResult.razao_social}</p>
                           {cnpjResult.nome_fantasia && <p className="text-xs text-slate-500 truncate">{cnpjResult.nome_fantasia}</p>}
                           <div className="flex items-center gap-2 mt-1.5 flex-wrap">
-                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${cnpjResult.estabelecimento?.situacao_cadastral === 'ATIVA' ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400' : 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400'}`}>
+                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${String(cnpjResult.estabelecimento?.situacao_cadastral || '').toUpperCase() === 'ATIVA' ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400' : 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400'}`}>
                               {cnpjResult.estabelecimento?.situacao_cadastral || 'Situação desconhecida'}
                             </span>
                             {cnpjResult.estabelecimento?.atividade_principal?.descricao && (

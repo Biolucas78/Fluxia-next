@@ -1,13 +1,15 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { db } from '@/lib/firebase';
+import { collection, onSnapshot } from 'firebase/firestore';
+import type { ProductMapping } from '@/lib/product-matching';
 import { X, MessageSquare, Loader2, CheckCircle2, AlertCircle, Database, PenLine, RotateCcw, Plus, Trash2, FlaskConical, UserPlus } from 'lucide-react';
 import { motion } from 'motion/react';
 import { parseOrderWithGemini } from '@/lib/gemini';
 import { Order, OrderStatus } from '@/lib/types';
-import { db } from '@/lib/firebase';
-import { doc, setDoc } from 'firebase/firestore';
-import { getValidBlingToken } from '@/lib/bling-client';
+import { getValidBlingToken, createBlingCustomer } from '@/lib/bling-client';
+import { missingFiscalFields } from '@/lib/cnpj';
 import { toast } from 'react-hot-toast';
 import CustomerSearchForm from './CustomerSearchForm';
 import QuickProductPicker, { buildSampleKit, type DraftProduct } from './QuickProductPicker';
@@ -110,6 +112,14 @@ export default function WhatsAppImportModal({ onOrdersImported, onClose, existin
   const [error, setError] = useState<string | null>(null);
   const [isSavingCustomers, setIsSavingCustomers] = useState(false);
   const [showText, setShowText] = useState(true);
+  // Mapeamentos Fluxia→Bling, para o seletor avisar item sem produto no Bling
+  const [productMappings, setProductMappings] = useState<ProductMapping[]>([]);
+  useEffect(() => {
+    const unsub = onSnapshot(collection(db, 'product_mapping'),
+      snap => setProductMappings(snap.docs.map(d => d.data() as ProductMapping)),
+      err => console.warn('[product_mapping] sem acesso:', err.message));
+    return () => unsub();
+  }, []);
 
   const ordersForHistory = allOrders || existingOrders;
   const isManual = !!parsedOrders?.length && parsedOrders.every(o => o.manual);
@@ -177,6 +187,14 @@ export default function WhatsAppImportModal({ onOrdersImported, onClose, existin
         toast.error(`Adicione pelo menos um produto${label}.`);
         return;
       }
+      // Cadastro novo no Bling só completo (dados da NF) — senão vira retrabalho depois
+      if (isNewCustomer(po.customerData) && po.saveToDb === true) {
+        const missing = missingFiscalFields(po.customerData);
+        if (missing.length > 0) {
+          toast.error(`Cadastro do cliente incompleto${label}: falta ${missing.join(', ')}. Complete ou desmarque "Cadastrar no Bling".`, { duration: 7000 });
+          return;
+        }
+      }
     }
 
     setIsSavingCustomers(true);
@@ -195,56 +213,22 @@ export default function WhatsAppImportModal({ onOrdersImported, onClose, existin
         if (cd && shouldSave(po)) {
           try {
             if (!token) {
-              console.warn("Sem token do Bling, pulando cadastro de cliente no Bling.");
+              toast.error(`Bling não conectado — ${cd.nome} não foi cadastrado no Bling (o pedido será criado mesmo assim).`, { duration: 7000 });
               continue;
             }
 
-            const payload = {
-              nome: cd.nome,
-              fantasia: cd.fantasia,
-              tipo: cd.tipo,
-              situacao: 'A',
-              indicadorIe: parseInt(cd.contribuinte),
-              ie: cd.ie,
-              numeroDocumento: cd.numeroDocumento,
-              // Celular fica no nível principal do contato no Bling (dentro de `telefones` o Bling ignora)
-              celular: cd.celular,
-              email: cd.email,
-              endereco: {
-                geral: cd.endereco.geral
-              },
-            };
-
-            const response = await fetch('/api/bling/customers', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-              },
-              body: JSON.stringify(payload)
-            });
-
-            const result = await response.json();
-            if (response.ok && result.data && result.data.id) {
-              // Ao criar, o Bling devolve só o ID — grava junto os dados enviados (senão o cadastro fica sem nome)
-              await setDoc(doc(db, 'bling_customers', String(result.data.id)), {
-                ...payload,
-                ...result.data,
-                updatedAt: Date.now()
-              }, { merge: true });
-              // Update po.customerData with the new ID
-              updatedParsedOrders[i] = {
-                ...po,
-                customerData: {
-                  ...cd,
-                  id: String(result.data.id)
-                }
-              };
-            } else {
-              toast.error(`Não foi possível cadastrar ${cd.nome} no Bling — o pedido será criado mesmo assim.`);
-            }
-          } catch (err) {
+            // Mesma rotina do "Salvar" da página Clientes (IE conforme contribuinte + cadastro completo do Bling)
+            const newId = await createBlingCustomer(cd, token);
+            updatedParsedOrders[i] = { ...po, customerData: { ...cd, id: newId } };
+            toast.success(
+              cd.regimeReceita
+                ? `${cd.nome} cadastrado no Bling. Marque o regime (${cd.regimeReceita}) na tela do Bling.`
+                : `${cd.nome} cadastrado no Bling.`,
+              { duration: 6000 }
+            );
+          } catch (err: any) {
             console.error(`Erro ao salvar cliente ${cd.nome}:`, err);
+            toast.error(`Não foi possível cadastrar ${cd.nome} no Bling (${err?.message || 'erro'}) — o pedido será criado mesmo assim.`, { duration: 7000 });
           }
         }
       }
@@ -472,19 +456,36 @@ Maria Oliveira: 5 pacotes Catuaí em grãos 500g"
                       <CustomerSearchForm
                         initialData={order}
                         autoFocus={!!order.manual && idx === parsedOrders.length - 1}
+                        autoLookupCnpj={newCustomer && saveChecked}
                         onConfirm={(customerData) => updateOrder(idx, { customerData })}
                       />
                       {newCustomer && (
-                        <label className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer px-1">
-                          <input
-                            type="checkbox"
-                            checked={saveChecked}
-                            onChange={(e) => updateOrder(idx, { saveToDb: e.target.checked })}
-                            className="rounded text-primary focus:ring-primary size-3.5"
-                          />
-                          <UserPlus className="size-3.5 text-blue-500" />
-                          Cadastrar este cliente novo no Bling ao criar o pedido
-                        </label>
+                        <div className="space-y-1.5 px-1">
+                          <label className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={saveChecked}
+                              onChange={(e) => updateOrder(idx, { saveToDb: e.target.checked })}
+                              className="rounded text-primary focus:ring-primary size-3.5"
+                            />
+                            <UserPlus className="size-3.5 text-blue-500" />
+                            Cadastrar este cliente novo no Bling ao criar o pedido
+                          </label>
+                          {saveChecked && (() => {
+                            const missing = missingFiscalFields(cd);
+                            return missing.length > 0 ? (
+                              <p className="flex items-start gap-1.5 text-[11px] font-bold text-red-500">
+                                <AlertCircle className="size-3.5 shrink-0 mt-px" />
+                                Falta para a nota fiscal: {missing.join(', ')}.
+                                {cd?.tipo === 'J' ? ' Com o CNPJ preenchido, a consulta à Receita completa o cadastro.' : ' CPF não tem consulta pública — preencha à mão.'}
+                              </p>
+                            ) : (
+                              <p className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                                <CheckCircle2 className="size-3.5" /> Cadastro completo para a nota fiscal.
+                              </p>
+                            );
+                          })()}
+                        </div>
                       )}
                     </div>
 
@@ -520,6 +521,7 @@ Maria Oliveira: 5 pacotes Catuaí em grãos 500g"
                         )}
                       </div>
                       <QuickProductPicker
+                        mappings={productMappings}
                         products={order.products || []}
                         onChange={(products) => updateOrder(idx, { products })}
                         onSampleKit={(grind) => updateOrder(idx, { products: buildSampleKit(grind), isSample: true })}
