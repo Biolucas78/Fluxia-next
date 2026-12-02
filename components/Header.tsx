@@ -1,6 +1,6 @@
 'use client';
 
-import { Search, Bell, Plus, MessageSquare, LogOut, User, Menu, X } from 'lucide-react';
+import { Search, Bell, Plus, MessageSquare, LogOut, User, Menu, X, PenLine } from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
 import { auth } from '@/lib/firebase';
 import { signOut } from 'firebase/auth';
@@ -13,10 +13,12 @@ interface HeaderProps {
   onImportWhatsApp?: () => void;
   onNewOrder?: () => void;
   newOrderLabel?: string;
+  /** Pedido manual (sem IA) — na Produção, ao lado do WhatsApp */
+  onManualOrder?: () => void;
   children?: React.ReactNode;
 }
 
-export default function Header({ title, searchQuery, onSearchChange, onImportWhatsApp, onNewOrder, newOrderLabel = 'Novo Pedido', children }: HeaderProps) {
+export default function Header({ title, searchQuery, onSearchChange, onImportWhatsApp, onNewOrder, newOrderLabel = 'Novo Pedido', onManualOrder, children }: HeaderProps) {
   const { userProfile } = useUser();
 
   const handleLogout = () => {
@@ -82,6 +84,16 @@ export default function Header({ title, searchQuery, onSearchChange, onImportWha
               className="bg-emerald-500 hover:bg-emerald-600 text-white px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all shadow-lg shadow-emerald-500/20"
             >
               <MessageSquare className="size-4" /> WhatsApp
+            </button>
+          )}
+
+          {onManualOrder && (
+            <button
+              onClick={onManualOrder}
+              title="Pedido manual (sem IA)"
+              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-primary hover:text-primary px-3 md:px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all"
+            >
+              <PenLine className="size-4" /> <span className="hidden sm:inline">Manual</span>
             </button>
           )}
 

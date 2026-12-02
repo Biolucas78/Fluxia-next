@@ -17,6 +17,7 @@ interface CustomerSearchFormProps {
     addressDetails?: any;
   };
   onConfirm: (customerData: any) => void;
+  autoFocus?: boolean;
 }
 
 const initialCustomerState = {
@@ -48,7 +49,7 @@ function removeAccents(str: string): string {
   return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
-export default function CustomerSearchForm({ initialData, onConfirm }: CustomerSearchFormProps) {
+export default function CustomerSearchForm({ initialData, onConfirm, autoFocus }: CustomerSearchFormProps) {
   const [customers, setCustomers] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState(initialData.clientName || '');
   const [selectedCustomer, setSelectedCustomer] = useState<any>(null);
@@ -232,6 +233,7 @@ export default function CustomerSearchForm({ initialData, onConfirm }: CustomerS
         <input 
           type="text" 
           placeholder="Pesquisar cliente na base..."
+          autoFocus={autoFocus}
           value={searchTerm}
           onChange={(e) => {
             setSearchTerm(e.target.value);

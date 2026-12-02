@@ -25,6 +25,7 @@ const COLUMNS: { id: OrderStatus; title: string }[] = [
 export default function ProducaoPage() {
   const { activeOrders: orders, allOrders, setOrders, handleOrderCreated, handleUpdateOrder, handleDeleteOrder, handleArchiveOrder, isLoaded } = useOrders();
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [importManual, setImportManual] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [openOrderId, setOpenOrderId] = useState<string | null>(null);
   const [user, setUser] = useState<any>(null);
@@ -144,7 +145,8 @@ export default function ProducaoPage() {
           title="Fluxo de Produção" 
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
-          onImportWhatsApp={() => setIsImportOpen(true)}
+          onImportWhatsApp={() => { setImportManual(false); setIsImportOpen(true); }}
+          onManualOrder={() => { setImportManual(true); setIsImportOpen(true); }}
         />
         
         <div className="flex-1 overflow-hidden">
@@ -166,6 +168,8 @@ export default function ProducaoPage() {
           onOrdersImported={handleOrdersImported}
           onClose={() => setIsImportOpen(false)}
           existingOrders={orders}
+          allOrders={allOrders}
+          startManual={importManual}
         />
       )}
     </div>

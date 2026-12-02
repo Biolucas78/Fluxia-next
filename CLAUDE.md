@@ -190,6 +190,13 @@ A documentação oficial (docs.frenet.com.br) está **errada ou desatualizada** 
 - **Sem NF ou Bling falhou**: produtos do Fluxia com preço unitário = valor total ÷ quantidade total de pacotes (soma bate com o total, diferença de centavos por arredondamento).
 - `goodsValue` = `invoiceValue || insuranceValue` do pedido original — valor real da mercadoria, mesmo quando a etiqueta é emitida sem seguro.
 
+### Entrada de pedidos — WhatsApp (IA) e Manual (2026-12)
+Botões "WhatsApp" e "Manual" na Produção abrem o mesmo `components/WhatsAppImportModal.tsx` (prop `startManual`). Tela de revisão por pedido: cliente (`CustomerSearchForm`) → produtos (`components/QuickProductPicker.tsx`: botões de produto/peso/moagem/qtd, "Personalizado" vai no nome, kit de amostra) → pagamento, data, amostra, observações. Botão "Repetir último pedido" (`findLastOrder`: documento → `clientId` → nome/fantasia idêntico, ignora amostras, busca em `allOrders`). Cliente novo só é criado no Bling se a caixa "Cadastrar no Bling" for marcada (vem desmarcada — cadastro incompleto gera retrabalho na NF).
+- **IA (`lib/gemini.ts`)**: plano gratuito do Gemini. `generateWithFallback` tenta `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3.5-flash` (este com `thinkingLevel: LOW`), timeout de 25 s por chamada; se todos estiverem ocupados, espera 3 s e faz mais uma rodada, depois mostra `GEMINI_BUSY_MESSAGE` com botão "Preencher manualmente". Medido: lite ~1,5–2,5 s x 3.5-flash com pensamento padrão ~8 s. A 2ª chamada (`parseAddressWithGemini`) só roda se faltar o número do endereço.
+- **Assinaturas Claude Pro/Max e Google AI Pro não dão acesso à API** — não servem para o Fluxia. Usar IA paga = cobrança de API à parte.
+- **Casamento com a base** (`enrichOrderDataAsync`, `lib/customerService.ts`): lista de clientes baixada uma vez por análise (`loadCustomersForMatching`, ignora `substituidoPor`). Nomes com < 4 letras são ignorados — antes `"qualquer".includes("")` fazia todo cliente desconhecido "casar" com o 1º cadastro sem fantasia (CLIENTES LOJA VIRTUAL).
+- `paymentCondition` e `observations` lidos pela IA agora são gravados no pedido (antes eram descartados).
+
 ### Tipos canônicos de produto (Dashboard)
 Os 6 tipos canônicos para ranking de kg: `Catuaí`, `Torra Clara`, `Torra Intensa`, `Bourbon`, `Yellow`, `Gourmet`
 - DripCoffee → Catuaí (100g)
