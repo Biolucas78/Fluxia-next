@@ -44,7 +44,14 @@ export async function POST(request: Request) {
     await new Promise(resolve => setTimeout(resolve, 1000));
 
     // 2. Map Products to SKUs
-    const items = await mapProductsToBling(token, order.products);
+    const { items, unmapped } = await mapProductsToBling(token, order.products);
+    // Produto sem cadastro/mapeamento: não cria o pedido (antes ia um produto "parecido", com preço errado)
+    if (unmapped.length > 0) {
+      return NextResponse.json({
+        error: `Produto(s) sem cadastro no Bling: ${unmapped.join('; ')}. Cadastre no Bling e faça o mapeamento na página Produtos (ou corrija o item no pedido) e tente de novo.`,
+        unmapped,
+      }, { status: 422 });
+    }
     if (items.length === 0) {
       throw new Error('Nenhum produto mapeado para o Bling. Verifique os mapeamentos de produtos.');
     }
@@ -559,17 +566,47 @@ async function mapProductsToBling(token: string, products: any[]) {
 
   const normalize = (str: string) => {
     if (!str) return '';
-    return str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+    return String(str).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
   };
+
+  // Personalizado (embalagem do cliente) \u00e9 OUTRO produto, com pre\u00e7o pr\u00f3prio. Vale a palavra no nome
+  // (padr\u00e3o atual) ou, em pedidos antigos, na observa\u00e7\u00e3o do item.
+  const isPersonalizado = (p: any) => /personaliz/.test(normalize(`${p?.name || p?.appName || ''} ${p?.productionNotes || ''}`));
+  // Tipo do caf\u00e9 sem "personalizado"/"caf\u00e9" e com apelidos unificados
+  const baseName = (s: string) => {
+    const n = normalize(s).replace(/personalizad[oa]s?/g, '').replace(/^cafe\s+/, '').replace(/\s+/g, ' ').trim();
+    if (/drip/.test(n)) return 'dripcoffee';
+    if (/^yellow/.test(n)) return 'yellow';
+    if (n === 'torra media' || n === 'catuai torra media' || n === 'catuai vermelho') return 'catuai';
+    return n;
+  };
+  // "40" \u2192 "40g", "1 Kg"/"1Kg" \u2192 "1kg"
+  const normWeightOf = (w: string) => {
+    const x = normalize(w).replace(/\s+/g, '');
+    return /^\d+$/.test(x) ? `${x}g` : x;
+  };
+  const normGrindOf = (g: string) => {
+    const x = normalize(g);
+    if (x.includes('moid')) return 'moido';
+    if (x.includes('grao')) return 'graos';
+    return x;
+  };
+  const describe = (p: any) => {
+    const pers = isPersonalizado(p);
+    const name = String(p.name || '').replace(/\s*personalizad[oa]s?\s*/gi, ' ').trim();
+    const grind = normalize(p.grindType) === 'n/a' ? '' : (p.grindType || '');
+    return `${Number(p.quantity) || 1}x ${name} ${p.weight || ''} ${grind}${pers ? ' personalizado' : ''}`.replace(/\s+/g, ' ').trim();
+  };
+  const unmapped: string[] = [];
 
   for (const product of products) {
     let mapping: any = null;
-    const normName = normalize(product.name);
-    const normWeight = normalize(product.weight);
-    const normGrind = normalize(product.grindType);
+    const pBase = baseName(product.name);
+    const pPers = isPersonalizado(product);
+    const pWeight = normWeightOf(product.weight);
+    const pGrind = normGrindOf(product.grindType);
 
-    console.log(`[Bling API] Mapping product: "${product.name}" (${product.weight}, ${product.grindType})`);
-    console.log(`[Bling API] Normalized: "${normName}" | "${normWeight}" | "${normGrind}"`);
+    console.log(`[Bling API] Mapping product: "${product.name}" (${product.weight}, ${product.grindType}) \u2192 ${pBase} | ${pWeight} | ${pGrind} | pers=${pPers}`);
 
     // Try SKU first
     if (product.blingSku) {
@@ -577,42 +614,44 @@ async function mapProductsToBling(token: string, products: any[]) {
       if (mapping) console.log(`[Bling API] Found mapping by SKU: ${product.blingSku}`);
     }
 
-    // 1. Try exact match (Name + Weight + Grind)
-    if (!mapping) {
-      mapping = allMappings.find((m: any) => 
-        normalize(m.appName) === normName && 
-        normalize(m.appWeight) === normWeight && 
-        normalize(m.appGrind) === normGrind
-      );
+    // S\u00f3 aceita mapeamento do MESMO tipo e da mesma vers\u00e3o (personalizado ou n\u00e3o). Antes havia buscas
+    // "s\u00f3 pelo nome" que ignoravam peso e personalizado \u2014 ex.: "Catua\u00ed personalizado 120g" ia para
+    // "Catua\u00ed 1kg mo\u00eddo" e "Torra Intensa personalizado 250g" para "Catua\u00ed 40g".
+    const sameProduct = allMappings.filter((m: any) => baseName(m.appName) === pBase && isPersonalizado(m) === pPers);
+
+    // 1. Tipo + peso + moagem
+    if (!mapping && pBase !== 'dripcoffee') {
+      mapping = sameProduct.find((m: any) => normWeightOf(m.appWeight) === pWeight && normGrindOf(m.appGrind) === pGrind) || null;
       if (mapping) console.log(`[Bling API] Found exact mapping: ${mapping.blingSku}`);
     }
 
-    // 2. Try Name + Weight
-    if (!mapping) {
-      mapping = allMappings.find((m: any) => 
-        normalize(m.appName) === normName && 
-        normalize(m.appWeight) === normWeight
-      );
-      if (mapping) console.log(`[Bling API] Found name+weight mapping: ${mapping.blingSku}`);
+    // 2. Tipo + peso, quando o Bling tem um produto s\u00f3 para esse peso (ex.: 40g e Gourmet personalizado
+    //    n\u00e3o separam gr\u00e3os/mo\u00eddo). Se houver mais de um SKU poss\u00edvel, n\u00e3o escolhe.
+    //    Não vale quando o nome no Bling fixa a moagem (ex.: "GOURMET 5KG GRÃOS" não serve para moído).
+    if (!mapping && pBase !== 'dripcoffee') {
+      const byWeight = sameProduct.filter((m: any) => normWeightOf(m.appWeight) === pWeight);
+      const nameFixesGrind = (m: any) => {
+        const g = normGrindOf(m.blingName || '');
+        return (g === 'moido' || g === 'graos') && g !== pGrind;
+      };
+      if (byWeight.length > 0 && new Set(byWeight.map((m: any) => m.blingSku)).size === 1 && !nameFixesGrind(byWeight[0])) {
+        mapping = byWeight[0];
+        console.log(`[Bling API] Found single-SKU weight mapping: ${mapping.blingSku}`);
+      }
     }
 
-    // 3. Try Name only (Fuzzy/Contains)
-    if (!mapping) {
-      mapping = allMappings.find((m: any) => {
-        const mName = normalize(m.appName);
-        return mName === normName || mName.includes(normName) || normName.includes(mName);
-      });
-      if (mapping) console.log(`[Bling API] Found name-based mapping: ${mapping.blingSku}`);
+    // 3. Drip: o peso/moagem do pedido varia ("Cx", "100g", "N/A") \u2014 basta o tipo, se houver um SKU s\u00f3
+    //    (drip avulso por unidade é outro produto — não cai na caixa)
+    const dripUnit = /\bun(idade)?s?\b/.test(normalize(`${product.name} ${product.weight}`));
+    if (!mapping && pBase === 'dripcoffee' && !dripUnit && sameProduct.length > 0 && new Set(sameProduct.map((m: any) => m.blingSku)).size === 1) {
+      mapping = sameProduct[0];
+      console.log(`[Bling API] Found drip mapping: ${mapping.blingSku}`);
     }
 
-    // 4. Last resort: If the mapping in DB has the full string in appName
-    if (!mapping) {
-      const fullSearch = `${normName} ${normWeight} ${normGrind}`.trim();
-      mapping = allMappings.find((m: any) => {
-        const mName = normalize(m.appName);
-        return mName === fullSearch || fullSearch.includes(mName) || mName.includes(fullSearch);
-      });
-      if (mapping) console.log(`[Bling API] Found full-string mapping: ${mapping.blingSku}`);
+    if (!mapping && !product.blingSku) {
+      console.warn(`[Bling API] SEM produto no Bling para: ${describe(product)}`);
+      unmapped.push(describe(product));
+      continue;
     }
 
     const sku = mapping?.blingSku || product.blingSku;
@@ -678,5 +717,5 @@ async function mapProductsToBling(token: string, products: any[]) {
       });
     }
   }
-  return items;
+  return { items, unmapped };
 }

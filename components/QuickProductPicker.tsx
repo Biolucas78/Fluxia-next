@@ -39,6 +39,10 @@ export function buildSampleKit(grind: string): DraftProduct[] {
 }
 
 const isDrip = (name: string) => /drip/i.test(name);
+// "personalizado" fica gravado no nome (o Bling trata como outro produto), mas é exibido no fim:
+// "12x Yellow 250g grãos personalizado"
+const isPers = (name: string) => /personaliz/i.test(name);
+const baseOf = (name: string) => name.replace(/\s*personalizad[oa]s?\s*/gi, ' ').trim();
 const sameLine = (a: DraftProduct, b: DraftProduct) =>
   a.name.trim().toLowerCase() === b.name.trim().toLowerCase() &&
   a.weight.trim().toLowerCase() === b.weight.trim().toLowerCase() &&
@@ -135,7 +139,7 @@ export default function QuickProductPicker({ products, onChange, onSampleKit }: 
                 </button>
               </div>
               <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                {p.name} {p.weight}
+                {baseOf(p.name)} {p.weight}
               </span>
               {!isDrip(p.name) && (
                 <button
@@ -150,6 +154,11 @@ export default function QuickProductPicker({ products, onChange, onSampleKit }: 
                 >
                   {p.grindType || 'grãos'}
                 </button>
+              )}
+              {isPers(p.name) && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 dark:bg-amber-900/20 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-400">
+                  personalizado
+                </span>
               )}
               <input
                 type="text"
@@ -234,7 +243,7 @@ export default function QuickProductPicker({ products, onChange, onSampleKit }: 
             className="flex-1 bg-primary hover:bg-primary/90 text-white rounded-xl py-2 px-3 text-xs font-bold flex items-center justify-center gap-1.5 transition-all"
           >
             <Plus className="size-3.5" />
-            Adicionar {Math.max(1, qty)}x {personalizado ? `${name} personalizado` : name} {drip ? '' : `${weight} ${grind}`}
+            Adicionar {Math.max(1, qty)}x {drip ? 'DripCoffee Cx' : `${name} ${weight} ${grind}`}{personalizado ? ' personalizado' : ''}
           </button>
         </div>
 

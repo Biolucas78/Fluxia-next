@@ -495,13 +495,20 @@ Maria Oliveira: 5 pacotes Catuaí em grãos 500g"
                         {lastOrder && (
                           <button
                             onClick={() => updateOrder(idx, {
-                              products: lastOrder.products.map(p => ({
-                                quantity: Number(p.quantity) || 1,
-                                name: p.name,
-                                weight: p.weight,
-                                grindType: normalizeGrindType(p.grindType),
-                                productionNotes: p.productionNotes || '',
-                              })),
+                              products: lastOrder.products.map(p => {
+                                // Pedidos antigos tinham "personalizado" na observação: passa para o nome (produto próprio)
+                                const notes = p.productionNotes || '';
+                                const persInNotes = /personaliz/i.test(notes) && !/personaliz/i.test(p.name || '');
+                                return {
+                                  quantity: Number(p.quantity) || 1,
+                                  name: persInNotes ? `${(p.name || '').trim()} personalizado` : p.name,
+                                  weight: p.weight,
+                                  grindType: normalizeGrindType(p.grindType),
+                                  productionNotes: persInNotes
+                                    ? notes.replace(/\s*personalizad[oa]s?\s*/gi, ' ').replace(/^[\s,;.-]+|[\s,;.-]+$/g, '').trim()
+                                    : notes,
+                                };
+                              }),
                               isSample: false,
                             })}
                             className="flex items-center gap-1.5 text-[11px] font-bold text-primary bg-primary/10 hover:bg-primary/20 px-2.5 py-1 rounded-lg transition-all"
