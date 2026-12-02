@@ -99,7 +99,8 @@ export async function parseOrderWithGemini(text: string) {
     4. PEDIDOS NORMAIS:
        - Para cada item, identifique (Quantidade), (Tipo/Variedade), (Peso), (Moagem) e (Notas Adicionais).
        - Se não mencionado, assuma "250g".
-       - Se for "DripCoffee", nome = "DripCoffee Cx", peso = "Cx", moagem = "N/A".
+       - DripCoffee em CAIXA (padrão quando não diz "unidade"/"un"/"avulso"): nome = "DripCoffee Cx", peso = "Cx", moagem = "N/A". Caixa nunca é personalizada.
+       - DripCoffee em UNIDADES avulsas: nome = "DripCoffee" (Catuaí) ou "DripCoffee Bourbon" / "DripCoffee Gourmet" / "DripCoffee Yellow" conforme o café citado; peso = "Un", moagem = "N/A". Se for personalizado, aplique a regra 7b (ex: "DripCoffee Bourbon personalizado").
     5. MAPEAMENTO DE TIPOS:
        - "Torra media" ou "Torra média" -> "Catuaí".
        - "Bourbon" ou "Bourbon" -> "Bourbon".

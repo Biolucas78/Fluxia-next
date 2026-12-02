@@ -22,7 +22,7 @@ export function productLineParts(p: ProductLike): { text: string; pers: boolean;
   const drip = /drip/i.test(base);
   const rawWeight = (p.weight || '').trim();
   // Drip: "DripCoffee Cx" já diz a unidade — não repete "Cx"/"N/A"
-  const weight = drip && /^(cx|n\/a)?$/i.test(rawWeight) ? '' : rawWeight;
+  const weight = drip && /^(cx|n\/a)?$/i.test(rawWeight) ? '' : drip && /^un/i.test(rawWeight) ? 'unidade' : rawWeight;
   const g = (p.grindType || '').trim();
   const grind = !g || /^n\/a$/i.test(g) ? '' : g;
   const notes = (p.productionNotes || '').replace(PERS_RE, ' ').replace(/^[\s,;.-]+|[\s,;.-]+$/g, '').trim();

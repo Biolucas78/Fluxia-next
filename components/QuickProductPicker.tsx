@@ -14,18 +14,23 @@ export interface DraftProduct {
 }
 
 // Botões rápidos — ordem e peso padrão tirados do histórico de pedidos (2026-12):
-// Catuaí 250g é o mais pedido; Gourmet sai mais em 500g; Drip é por caixa.
-const PRODUCTS: { name: string; weight: string; drip?: boolean }[] = [
+// Catuaí 250g é o mais pedido; Gourmet sai mais em 500g.
+// Drip: caixa com 10 (só nossa marca — não existe caixa personalizada) ou unidade avulsa por café.
+const PRODUCTS: { name: string; weight: string; drip?: 'box' | 'unit'; label?: string }[] = [
   { name: 'Catuaí', weight: '250g' },
   { name: 'Bourbon', weight: '250g' },
   { name: 'Gourmet', weight: '500g' },
   { name: 'Yellow', weight: '250g' },
   { name: 'Torra Clara', weight: '250g' },
   { name: 'Torra Intensa', weight: '250g' },
-  { name: 'DripCoffee Cx', weight: 'Cx', drip: true },
+  { name: 'DripCoffee Cx', weight: 'Cx', drip: 'box', label: 'Drip (caixa)' },
+  { name: 'DripCoffee', weight: 'Un', drip: 'unit', label: 'Drip (unidade)' },
 ];
 const WEIGHTS = ['40g', '120g', '250g', '500g', '1kg'];
 const GRINDS = ['grãos', 'moído'] as const;
+const DRIP_VARIETIES = ['Catuaí', 'Bourbon', 'Gourmet', 'Yellow'];
+// Drip unidade: "DripCoffee" (Catuaí) ou "DripCoffee Bourbon" — o nome diz o café (lib/product-matching dripInfo)
+const dripUnitName = (variety: string) => (variety === 'Catuaí' ? 'DripCoffee' : `DripCoffee ${variety}`);
 
 // Mesmo kit que a IA gera para amostras
 export function buildSampleKit(grind: string): DraftProduct[] {
@@ -73,21 +78,29 @@ export default function QuickProductPicker({ products, onChange, onSampleKit, ma
   const [grind, setGrind] = useState<string>('grãos');
   const [qty, setQty] = useState(1);
   const [personalizado, setPersonalizado] = useState(false);
+  const [dripVariety, setDripVariety] = useState('Catuaí');
 
-  const drip = isDrip(name);
+  const selected = PRODUCTS.find(p => p.name === name);
+  const drip = selected?.drip;
+  // Caixa de drip só existe com a nossa marca
+  const persAllowed = drip !== 'box';
+  const baseName = drip === 'unit' ? dripUnitName(dripVariety) : name;
+  const previewText = drip === 'box' ? 'DripCoffee Cx' : drip === 'unit' ? `${baseName} unidade` : `${name} ${weight} ${grind}`;
 
   const pickProduct = (p: typeof PRODUCTS[number]) => {
     setName(p.name);
     setWeight(p.weight);
+    if (p.drip === 'box') setPersonalizado(false);
   };
 
   const handleAdd = () => {
     const q = Math.max(1, Math.round(qty) || 1);
+    const pers = personalizado && persAllowed;
     const line: DraftProduct = {
       quantity: q,
       // "personalizado" vai no nome (mesma regra da IA), nunca nas observações
-      name: personalizado ? `${name} personalizado` : name,
-      weight: drip ? 'Cx' : weight,
+      name: pers ? `${baseName} personalizado` : baseName,
+      weight: drip === 'box' ? 'Cx' : drip === 'unit' ? 'Un' : weight,
       grindType: drip ? 'N/A' : grind,
     };
     const idx = products.findIndex(p => sameLine(p, line));
@@ -203,28 +216,39 @@ export default function QuickProductPicker({ products, onChange, onSampleKit, ma
         <div className="flex flex-wrap gap-1.5">
           {PRODUCTS.map(p => (
             <button key={p.name} type="button" onClick={() => pickProduct(p)} className={chip(name === p.name)}>
-              {p.drip ? 'Drip (caixa)' : p.name}
+              {p.label || p.name}
             </button>
           ))}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {WEIGHTS.map(w => (
-            <button key={w} type="button" disabled={drip} onClick={() => setWeight(w)} className={chip(!drip && weight === w, drip)}>
-              {w}
-            </button>
-          ))}
-          <span className="w-px h-5 bg-slate-300 dark:bg-slate-700 mx-1" />
-          {GRINDS.map(g => (
-            <button key={g} type="button" disabled={drip} onClick={() => setGrind(g)} className={chip(!drip && grind === g, drip)}>
-              {g === 'grãos' ? 'Grãos' : 'Moído'}
-            </button>
-          ))}
+          {drip === 'unit' ? (
+            DRIP_VARIETIES.map(v => (
+              <button key={v} type="button" onClick={() => setDripVariety(v)} className={chip(dripVariety === v)}>
+                {v}
+              </button>
+            ))
+          ) : (
+            <>
+              {WEIGHTS.map(w => (
+                <button key={w} type="button" disabled={!!drip} onClick={() => setWeight(w)} className={chip(!drip && weight === w, !!drip)}>
+                  {w}
+                </button>
+              ))}
+              <span className="w-px h-5 bg-slate-300 dark:bg-slate-700 mx-1" />
+              {GRINDS.map(g => (
+                <button key={g} type="button" disabled={!!drip} onClick={() => setGrind(g)} className={chip(!drip && grind === g, !!drip)}>
+                  {g === 'grãos' ? 'Grãos' : 'Moído'}
+                </button>
+              ))}
+            </>
+          )}
           <button
             type="button"
+            disabled={!persAllowed}
             onClick={() => setPersonalizado(v => !v)}
-            className={`${chip(personalizado)} ml-auto`}
-            title="Adiciona 'personalizado' ao nome do produto"
+            className={`${chip(personalizado && persAllowed, !persAllowed)} ml-auto`}
+            title={persAllowed ? "Adiciona 'personalizado' ao nome do produto" : 'Não existe caixa de drip personalizada — use Drip (unidade)'}
           >
             Personalizado
           </button>
@@ -254,7 +278,7 @@ export default function QuickProductPicker({ products, onChange, onSampleKit, ma
             className="flex-1 bg-primary hover:bg-primary/90 text-white rounded-xl py-2 px-3 text-xs font-bold flex items-center justify-center gap-1.5 transition-all"
           >
             <Plus className="size-3.5" />
-            Adicionar {Math.max(1, qty)}x {drip ? 'DripCoffee Cx' : `${name} ${weight} ${grind}`}{personalizado ? ' personalizado' : ''}
+            Adicionar {Math.max(1, qty)}x {previewText}{personalizado && persAllowed ? ' personalizado' : ''}
           </button>
         </div>
 

@@ -51,6 +51,13 @@ export const normGrindOf = (g: any) => {
   return x;
 };
 
+/** Drip: qual café e se é unidade avulsa ("Un"/"unidade") ou caixa (padrão) */
+export const dripInfo = (name: any, weight: any) => {
+  const n = normalizeText(`${name || ''} ${weight || ''}`);
+  const variety = /bourbon/.test(n) ? 'bourbon' : /gourmet/.test(n) ? 'gourmet' : /yellow/.test(n) ? 'yellow' : 'catuai';
+  return { variety, unit: /\bun(idade)?s?\b/.test(n) };
+};
+
 /** "60x Catuaí 120g moído personalizado" */
 export const describeProduct = (p: MatchableProduct) => {
   const pers = isPersonalizado(p);
@@ -73,10 +80,14 @@ export function findProductMapping(mappings: ProductMapping[], product: Matchabl
   const sameProduct = mappings.filter(m => baseName(m.appName) === pBase && isPersonalizado(m) === pPers);
 
   if (pBase === 'dripcoffee') {
-    // Drip: o peso/moagem do pedido varia ("Cx", "100g", "N/A") — basta o tipo, se houver um SKU só.
-    // Drip avulso por unidade é outro produto — não cai na caixa.
-    const dripUnit = /\bun(idade)?s?\b/.test(normalizeText(`${product.name} ${product.weight}`));
-    if (!dripUnit && sameProduct.length > 0 && new Set(sameProduct.map(m => m.blingSku)).size === 1) return sameProduct[0];
+    // Drip: café (Catuaí é o padrão quando não diz) + formato (caixa com 10 ou unidade avulsa).
+    // Peso/moagem do pedido variam ("Cx", "100g", "N/A") e não importam.
+    const want = dripInfo(product.name, product.weight);
+    const hits = sameProduct.filter(m => {
+      const info = dripInfo(m.appName, m.appWeight);
+      return info.variety === want.variety && info.unit === want.unit;
+    });
+    if (hits.length > 0 && new Set(hits.map(m => m.blingSku)).size === 1) return hits[0];
     return null;
   }
 
