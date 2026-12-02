@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState, useRef, useEffect } from 'react';
+import { productLineParts } from '@/lib/product-display';
 import Image from 'next/image';
 import { Order, ProductItem, ShippingOption } from '@/lib/types';
 import { MapPin, Hash, CheckCircle2, Truck, Package, FileText, Receipt, X as CloseIcon, AlertCircle, Trash2, Calculator, Loader2, Calendar } from 'lucide-react';
@@ -648,16 +649,17 @@ function OrderCard({
                   className={`rounded border-slate-300 text-primary focus:ring-primary size-3.5 transition-all`}
                 />
                 <span className={`text-xs transition-all ${product.checked ? 'text-slate-400 line-through' : 'text-slate-700 dark:text-slate-300'}`}>
-                  {product.quantity}X {product.name}
-                  {product.name.toLowerCase() !== 'dripcoffee' && (
-                    <> {product.weight} ({product.grindType})</>
-                  )}
-                  {(product.productionNotes || '').toLowerCase().includes('personaliz') && (
-                    <> personalizado</>
-                  )}
-                  {product.productionNotes && !(product.productionNotes || '').toLowerCase().includes('personaliz') && (
-                    <span className="ml-1 text-[9px] text-primary italic"> {product.productionNotes}</span>
-                  )}
+                  {(() => {
+                    // "10x Catuaí 250g moído personalizado" (lib/product-display.ts)
+                    const line = productLineParts(product);
+                    return (
+                      <>
+                        {product.quantity}x {line.text}
+                        {line.pers && <span className="ml-1 font-bold text-amber-600 dark:text-amber-400">personalizado</span>}
+                        {line.notes && <span className="ml-1 text-[9px] text-primary italic"> {line.notes}</span>}
+                      </>
+                    );
+                  })()}
                 </span>
               </label>
             ))}

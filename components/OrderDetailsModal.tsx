@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import { productLineParts } from '@/lib/product-display';
 import Image from 'next/image';
 import { toast } from 'react-hot-toast';
 import { Order, OrderStatus } from '@/lib/types';
@@ -2798,18 +2799,19 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                           </div>
                           <div className="flex-1">
                             <p className={`text-sm font-bold transition-all ${product.checked ? 'text-slate-400 line-through' : 'text-slate-800 dark:text-slate-200'}`}>
-                              {product.quantity}X {product.name}
-                              {product.name.toLowerCase() !== 'dripcoffee' && (
-                                <> {product.weight} ({product.grindType})</>
-                              )}
-                              {(product.productionNotes || '').toLowerCase().includes('personaliz') && (
-                                <> personalizado</>
-                              )}
-                              {product.productionNotes && !(product.productionNotes || '').toLowerCase().includes('personaliz') && (
-                                <span className="ml-2 text-xs text-primary italic font-normal">
-                                  {product.productionNotes}
-                                </span>
-                              )}
+                              {(() => {
+                                // "10x Catuaí 250g moído personalizado" (lib/product-display.ts)
+                                const line = productLineParts(product);
+                                return (
+                                  <>
+                                    {product.quantity}x {line.text}
+                                    {line.pers && <span className="ml-1 text-amber-600 dark:text-amber-400">personalizado</span>}
+                                    {line.notes && (
+                                      <span className="ml-2 text-xs text-primary italic font-normal">{line.notes}</span>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </p>
                           </div>
                         </label>
