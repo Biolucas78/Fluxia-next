@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Plus, Minus, X, Package, FlaskConical } from 'lucide-react';
+import { Plus, Minus, X, Package, FlaskConical, AlertTriangle } from 'lucide-react';
+import { findProductMapping, type ProductMapping } from '@/lib/product-matching';
 
 // Produto ainda em edição (antes de virar ProductItem do pedido)
 export interface DraftProduct {
@@ -62,9 +63,11 @@ interface QuickProductPickerProps {
   products: DraftProduct[];
   onChange: (products: DraftProduct[]) => void;
   onSampleKit?: (grind: string) => void;
+  /** Mapeamentos Fluxia→Bling: avisa na linha quando o item não tem produto no Bling */
+  mappings?: ProductMapping[];
 }
 
-export default function QuickProductPicker({ products, onChange, onSampleKit }: QuickProductPickerProps) {
+export default function QuickProductPicker({ products, onChange, onSampleKit, mappings }: QuickProductPickerProps) {
   const [name, setName] = useState('Catuaí');
   const [weight, setWeight] = useState('250g');
   const [grind, setGrind] = useState<string>('grãos');
@@ -158,6 +161,14 @@ export default function QuickProductPicker({ products, onChange, onSampleKit }: 
               {isPers(p.name) && (
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 dark:bg-amber-900/20 border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-400">
                   personalizado
+                </span>
+              )}
+              {mappings && mappings.length > 0 && !findProductMapping(mappings, p) && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 flex items-center gap-1"
+                  title="Não existe produto no Bling para esta combinação — o pedido não poderá ser enviado ao Bling até cadastrar e mapear em Produtos"
+                >
+                  <AlertTriangle className="size-3" /> sem produto no Bling
                 </span>
               )}
               <input
