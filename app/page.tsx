@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Sidebar from '@/components/Sidebar';
 import Header from '@/components/Header';
 import Dashboard from '@/components/Dashboard';
@@ -11,8 +11,9 @@ import { Loader2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
 export default function Home() {
-  const { orders: allOrders, stats, handleOrderCreated, handleUpdateOrder, isLoaded } = useOrders();
-  const orders = allOrders.filter(o => !o.isDeleted);
+  const { orders: allOrders, stats, handleOrderCreated, handleUpdateOrder, applyProductionUpdates, isLoaded } = useOrders();
+  // Mesma lista enquanto os pedidos não mudam — os cálculos do Dashboard não refazem à toa
+  const orders = useMemo(() => allOrders.filter(o => !o.isDeleted), [allOrders]);
   const { userProfile, loading: userLoading, effectiveRole } = useUser();
   const router = useRouter();
 
@@ -60,6 +61,7 @@ export default function Home() {
             stats={stats} 
             orders={orders} 
             onUpdateOrder={handleUpdateOrder}
+            onApplyProduction={applyProductionUpdates}
           />
         </div>
       </main>

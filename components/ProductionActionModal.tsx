@@ -167,6 +167,8 @@ export default function ProductionActionModal({ action, item, orders, surplus, o
         : undefined;
       await onConfirm(result, description, surplusAfter);
       onClose();
+    } catch {
+      // Não gravou (o aviso de erro já apareceu): a janela fica aberta para tentar de novo
     } finally {
       setIsSaving(false);
     }

@@ -127,6 +127,8 @@ export default function ShelfManagerModal({ kind, board, orders, free, initialKe
       setDone(`${verb === 'colocou' ? 'Colocado' : 'Retirado'}: ${safeQty}× ${selected.display}`);
       setSelected(null);
       setQty(1);
+    } catch {
+      // Não gravou (o aviso de erro já apareceu): mantém a escolha para tentar de novo
     } finally {
       setIsSaving(false);
     }

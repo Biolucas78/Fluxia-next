@@ -34,6 +34,8 @@ interface DashboardProps {
   stats: DashboardStats;
   orders: Order[];
   onUpdateOrder?: (order: Order) => void;
+  // Grava vários pedidos + sobra/Estoque num lote só (ou tudo, ou nada)
+  onApplyProduction?: (updates: Order[], free?: { surplus?: ShelfSurplus; stock?: ShelfSurplus }) => Promise<boolean>;
 }
 
 type FilterType = 'day' | 'week' | 'month';
@@ -47,7 +49,7 @@ interface CoffeeNeed {
   greenInput: number;
 }
 
-export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder }: DashboardProps) {
+export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder, onApplyProduction }: DashboardProps) {
   const [filter, setFilter] = useState<FilterType>('month');
   const [chartMetric, setChartMetric] = useState<'kg' | 'units' | 'clients'>('kg');
   const [showShippedModal, setShowShippedModal] = useState(false);
@@ -629,18 +631,23 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
     if (!onUpdateOrder) return;
     setIsUndoing(true);
     try {
-      for (const snap of entry.snapshot) {
-        await onUpdateOrder({
-          ...snap,
-          statusHistory: [
-            ...(snap.statusHistory || []),
-            { action: 'Separacao desfeita via historico', timestamp: new Date().toISOString() }
-          ]
-        } as any);
+      const restored = entry.snapshot.map((snap: any) => ({
+        ...snap,
+        statusHistory: [
+          ...(snap.statusHistory || []),
+          { action: 'Separacao desfeita via historico', timestamp: new Date().toISOString() }
+        ]
+      } as any));
+      if (onApplyProduction) {
+        // Pedidos + sobra + Estoque voltam juntos (ou nada muda)
+        const ok = await onApplyProduction(restored, { surplus: entry.surplus || undefined, stock: entry.stock || undefined });
+        if (!ok) return;
+      } else {
+        for (const snap of restored) await onUpdateOrder(snap);
+        // Operação que mexeu na sobra da prateleira: volta a sobra como estava
+        if (entry.surplus) await saveSurplus(entry.surplus);
+        if (entry.stock) await saveStock(entry.stock);
       }
-      // Operação que mexeu na sobra da prateleira: volta a sobra como estava
-      if (entry.surplus) await saveSurplus(entry.surplus);
-      if (entry.stock) await saveStock(entry.stock);
       // Remover entrada do historico apos desfazer
       await fetch('/api/separation-history', {
         method: 'DELETE',
@@ -654,7 +661,7 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
       setIsUndoing(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onUpdateOrder]);
+  }, [onUpdateOrder, onApplyProduction]);
 
   const handleProductionConfirm = useCallback(async (result: OperationResult, description: string, surplusAfter?: ShelfSurplus) => {
     if (!onUpdateOrder || (result.updates.length === 0 && !surplusAfter)) return;
@@ -662,12 +669,17 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
       : productionAction?.action === 'retirar' ? 'prateleira'
       : 'minicard';
     await saveToHistory(tipo, description, result.originals, surplusAfter ? { surplus } : undefined);
+    if (onApplyProduction) {
+      // A janela só fecha se gravou (o erro já aparece em aviso)
+      if (!(await onApplyProduction(result.updates, { surplus: surplusAfter }))) throw new Error('save failed');
+      return;
+    }
     for (const updated of result.updates) {
       await onUpdateOrder(updated);
     }
     if (surplusAfter) await saveSurplus(surplusAfter);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onUpdateOrder, productionAction, saveToHistory, surplus]);
+  }, [onUpdateOrder, onApplyProduction, productionAction, saveToHistory, surplus]);
 
   // Gestão da prateleira / do Estoque: grava pedidos afetados + sobra/Estoque (com "Retornar")
   const handleManagerConfirm = useCallback(async (kind: ShelfManagerKind, result: OperationResult, description: string, freeAfter?: ShelfSurplus) => {
@@ -675,12 +687,17 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
     const isShelf = kind === 'prateleira';
     await saveToHistory(isShelf ? 'gestao_prateleira' : 'gestao_estoque', description, result.originals,
       freeAfter ? (isShelf ? { surplus } : { stock }) : undefined);
+    if (onApplyProduction) {
+      const ok = await onApplyProduction(result.updates, freeAfter ? (isShelf ? { surplus: freeAfter } : { stock: freeAfter }) : {});
+      if (!ok) throw new Error('save failed');
+      return;
+    }
     for (const updated of result.updates) {
       await onUpdateOrder(updated);
     }
     if (freeAfter) await (isShelf ? saveSurplus(freeAfter) : saveStock(freeAfter));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onUpdateOrder, saveToHistory, surplus, stock]);
+  }, [onUpdateOrder, onApplyProduction, saveToHistory, surplus, stock]);
 
   return (
     <div className="space-y-10 pb-10">

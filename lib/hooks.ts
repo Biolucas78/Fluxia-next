@@ -7,7 +7,7 @@ import { calculateWeightInKg } from './parser';
 import { normalizeOrderUpdate, jumpNeeds, captureSurplus, isProductionStatus, ShelfSurplus, ShelfPlan } from './production';
 import { requestShelfDecision } from './shelf-decision';
 import { db, auth } from './firebase';
-import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, query, setDoc, getDoc, orderBy, where, getDocFromServer } from 'firebase/firestore';
+import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, query, setDoc, getDoc, orderBy, where, getDocFromServer, writeBatch, WriteBatch } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 
 enum OperationType {
@@ -203,13 +203,29 @@ export function useShelfSurplus(kind: ShelfKind = 'prateleira') {
     return () => { unsubDoc?.(); unsubAuth(); };
   }, [kind]);
 
+  const docRef = () => doc(db, 'settings', shelfSurplusDocId(kind));
+  const payload = (items: ShelfSurplus) => sanitizeForFirestore({ items, updatedAt: new Date().toISOString() });
+
   const saveSurplus = async (items: ShelfSurplus) => {
     surplusRef.current = items;
     setSurplus(items);
-    await setDoc(doc(db, 'settings', shelfSurplusDocId(kind)), sanitizeForFirestore({ items, updatedAt: new Date().toISOString() }));
+    await setDoc(docRef(), payload(items));
   };
 
-  return { surplus, surplusRef, saveSurplus };
+  // Coloca a gravação num lote junto com os pedidos (ou grava tudo, ou nada).
+  // Devolve a função que desfaz a mudança na tela se o lote falhar.
+  const stageSurplus = (batch: WriteBatch, items: ShelfSurplus) => {
+    const before = surplusRef.current;
+    surplusRef.current = items;
+    setSurplus(items);
+    batch.set(docRef(), payload(items));
+    return () => {
+      surplusRef.current = before;
+      setSurplus(before);
+    };
+  };
+
+  return { surplus, surplusRef, saveSurplus, stageSurplus };
 }
 
 export function useOrders() {
@@ -222,8 +238,40 @@ export function useOrders() {
   // Lista sempre atual — handleUpdateOrder pode esperar a janela de confirmação.
   const ordersRef = useRef<Order[]>(orders);
   ordersRef.current = orders;
-  const { surplusRef, saveSurplus } = useShelfSurplus();
-  const { surplusRef: stockRef, saveSurplus: saveStock } = useShelfSurplus('estoque');
+  const { surplusRef, stageSurplus } = useShelfSurplus();
+  const { surplusRef: stockRef, stageSurplus: stageStock } = useShelfSurplus('estoque');
+
+  // Campos de produção gravados nos pedidos afetados por outro (retirada, captura, Gestão)
+  const productionFields = (o: Order) => sanitizeForFirestore({
+    status: o.status,
+    products: o.products,
+    statusHistory: o.statusHistory || [],
+    shelfRemovals: o.shelfRemovals || [],
+  });
+
+  // Grava pedidos + sobra da prateleira + Estoque num lote só: ou grava tudo, ou nada.
+  // Antes eram gravações separadas — se a da prateleira falhasse, os pedidos já tinham mudado
+  // e a contagem ficava desencontrada.
+  const commitProductionBatch = async (
+    writes: { id: string; data: Record<string, any> }[],
+    free: { surplus?: ShelfSurplus; stock?: ShelfSurplus },
+    pending: Order[],
+  ) => {
+    const collectionName = getCollectionName();
+    const batch = writeBatch(db);
+    writes.forEach(w => batch.update(doc(db, collectionName, w.id), w.data));
+    const rollbacks: (() => void)[] = [];
+    if (free.surplus) rollbacks.push(stageSurplus(batch, free.surplus));
+    if (free.stock) rollbacks.push(stageStock(batch, free.stock));
+    pending.forEach(o => pendingRef.current.set(o.id, o));
+    try {
+      await batch.commit();
+    } catch (e) {
+      rollbacks.forEach(undo => undo());
+      pending.forEach(o => pendingRef.current.delete(o.id));
+      throw e;
+    }
+  };
 
   useEffect(() => {
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
@@ -346,15 +394,14 @@ export function useOrders() {
           ];
           const cap = captureSurplus(current, surplusRef.current, new Date().toISOString(), stockRef.current);
           if (cap.used.length > 0 || cap.usedStock.length > 0) {
-            cap.updates.forEach(o => pendingRef.current.set(o.id, o));
-            await Promise.all(cap.updates.map(o => updateDoc(doc(db, collectionName, o.id), sanitizeForFirestore({
-              status: o.status,
-              products: o.products,
-              statusHistory: o.statusHistory || [],
-              shelfRemovals: o.shelfRemovals || [],
-            }))));
-            if (cap.used.length > 0) await saveSurplus(cap.surplusAfter);
-            if (cap.usedStock.length > 0) await saveStock(cap.stockAfter);
+            await commitProductionBatch(
+              cap.updates.map(o => ({ id: o.id, data: productionFields(o) })),
+              {
+                surplus: cap.used.length > 0 ? cap.surplusAfter : undefined,
+                stock: cap.usedStock.length > 0 ? cap.stockAfter : undefined,
+              },
+              cap.updates,
+            );
             const parts = [
               ...(cap.used.length ? [`da sobra da prateleira: ${cap.used.map(u => `${u.qty}× ${u.display}`).join(', ')}`] : []),
               ...(cap.usedStock.length ? [`do Estoque: ${cap.usedStock.map(u => `${u.qty}× ${u.display}`).join(', ')}`] : []),
@@ -418,24 +465,80 @@ export function useOrders() {
         prev, updatedOrder, current, new Date().toISOString(), { surplus: surplusRef.current, shelfPlan },
       );
 
-      if (prev) pendingRef.current.set(primary.id, { ...prev, ...primary });
-      others.forEach(o => pendingRef.current.set(o.id, o));
-
-      const collectionName = getCollectionName();
       const { id, ...updateData } = sanitizeForFirestore(primary);
-      await updateDoc(doc(db, collectionName, id), updateData);
       // Pedidos afetados por retirada da prateleira: grava só os campos de produção
-      await Promise.all(others.map(o => updateDoc(doc(db, collectionName, o.id), sanitizeForFirestore({
-        status: o.status,
-        products: o.products,
-        statusHistory: o.statusHistory || [],
-        shelfRemovals: o.shelfRemovals || [],
-      }))));
-      if (surplusAfter) await saveSurplus(surplusAfter);
+      await commitProductionBatch(
+        [{ id, data: updateData }, ...others.map(o => ({ id: o.id, data: productionFields(o) }))],
+        { surplus: surplusAfter },
+        [...(prev ? [{ ...prev, ...primary }] : []), ...others],
+      );
       if (notice) toast(notice, { duration: 9000 });
       return true;
     } catch (e) {
       console.error("Failed to update in Firestore", e);
+      toast.error('Não foi possível gravar a alteração — nada foi mudado. Tente de novo.');
+      return false;
+    }
+  };
+
+  // Operações do Dashboard (separar, produzir, retirar, Gestão da prateleira/Estoque, Retornar):
+  // vários pedidos + sobra/Estoque gravados num lote só. Cada pedido passa pela mesma regra de
+  // handleUpdateOrder (normalizeOrderUpdate), em sequência, como antes.
+  const applyProductionUpdates = async (
+    updates: Order[],
+    free: { surplus?: ShelfSurplus; stock?: ShelfSurplus } = {},
+  ): Promise<boolean> => {
+    // Alguma mudança pula para Caixa Montada ou além: precisa da janela da prateleira → caminho antigo
+    if (updates.some(u => u.status && !isProductionStatus(u.status))) {
+      for (const u of updates) {
+        if (!(await handleUpdateOrder(u))) return false;
+      }
+      if (free.surplus || free.stock) {
+        try {
+          await commitProductionBatch([], free, []);
+        } catch (e) {
+          console.error('Failed to save shelf', e);
+          toast.error('Não foi possível gravar a prateleira/Estoque. Tente de novo.');
+          return false;
+        }
+      }
+      return true;
+    }
+    try {
+      const now = new Date().toISOString();
+      let current = ordersRef.current.map(o => pendingRef.current.get(o.id) ?? o);
+      let surplus = surplusRef.current;
+      const writes = new Map<string, { id: string; data: Record<string, any> }>();
+      const pending = new Map<string, Order>();
+      const notices: string[] = [];
+      for (const incoming of updates) {
+        const prev = current.find(o => o.id === incoming.id);
+        const res = normalizeOrderUpdate(prev, incoming, current, now, { surplus });
+        const { id, ...data } = sanitizeForFirestore(res.primary);
+        writes.set(id, { id, data });
+        const merged = prev ? { ...prev, ...res.primary } : res.primary;
+        pending.set(id, merged);
+        res.others.forEach(o => {
+          if (!writes.has(o.id)) writes.set(o.id, { id: o.id, data: productionFields(o) });
+          else writes.set(o.id, { id: o.id, data: { ...writes.get(o.id)!.data, ...productionFields(o) } });
+          pending.set(o.id, o);
+        });
+        if (res.surplusAfter) surplus = res.surplusAfter;
+        if (res.notice) notices.push(res.notice);
+        const changed = new Map(pending);
+        current = current.map(o => changed.get(o.id) ?? o);
+      }
+      const surplusChanged = surplus !== surplusRef.current;
+      await commitProductionBatch(
+        [...writes.values()],
+        { surplus: free.surplus ?? (surplusChanged ? surplus : undefined), stock: free.stock },
+        [...pending.values()],
+      );
+      notices.forEach(n => toast(n, { duration: 9000 }));
+      return true;
+    } catch (e) {
+      console.error('Failed to apply production updates', e);
+      toast.error('Não foi possível gravar — nada foi mudado. Tente de novo.');
       return false;
     }
   };
@@ -536,6 +639,7 @@ export function useOrders() {
     setOrders,
     handleOrderCreated,
     handleUpdateOrder,
+    applyProductionUpdates,
     handleDeleteOrder,
     handleArchiveOrder,
     handleRestoreOrder,
