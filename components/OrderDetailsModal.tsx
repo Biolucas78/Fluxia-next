@@ -1508,10 +1508,10 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                             BUSCAR CLIENTE
                           </button>
                         </div>
-                        <input 
+                        <DraftInput delay={250}
                           type="text" 
                           value={editedCustomer.clientName} 
-                          onChange={e => setEditedCustomer({...editedCustomer, clientName: e.target.value})}
+                          onCommit={v => setEditedCustomer(prev => ({ ...prev, clientName: v }))}
                           className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                         />
                       </div>
@@ -1519,10 +1519,10 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                         <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">
                           Nome Fantasia
                         </label>
-                        <input 
+                        <DraftInput delay={250}
                           type="text" 
                           value={editedCustomer.tradeName} 
-                          onChange={e => setEditedCustomer({...editedCustomer, tradeName: e.target.value})}
+                          onCommit={v => setEditedCustomer(prev => ({ ...prev, tradeName: v }))}
                           className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                         />
                       </div>
@@ -1531,10 +1531,10 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                           <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">
                             CNPJ <span className="text-red-500">*</span>
                           </label>
-                          <input 
+                          <DraftInput delay={250}
                             type="text" 
                             value={editedCustomer.cnpj} 
-                            onChange={e => setEditedCustomer({...editedCustomer, cnpj: e.target.value})}
+                            onCommit={v => setEditedCustomer(prev => ({ ...prev, cnpj: v }))}
                             className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                           />
                         </div>
@@ -1542,10 +1542,10 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                           <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">
                             CPF <span className="text-red-500">*</span>
                           </label>
-                          <input 
+                          <DraftInput delay={250}
                             type="text" 
                             value={editedCustomer.cpf} 
-                            onChange={e => setEditedCustomer({...editedCustomer, cpf: e.target.value})}
+                            onCommit={v => setEditedCustomer(prev => ({ ...prev, cpf: v }))}
                             className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                           />
                         </div>
@@ -1554,46 +1554,46 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                         <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">
                           Telefone <span className="text-red-500">*</span>
                         </label>
-                        <input 
+                        <DraftInput delay={250}
                           type="text" 
                           value={editedCustomer.phone} 
-                          onChange={e => setEditedCustomer({...editedCustomer, phone: e.target.value})}
+                          onCommit={v => setEditedCustomer(prev => ({ ...prev, phone: v }))}
                           className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                         />
                       </div>
                       <div className="border-t border-slate-200 dark:border-slate-700 pt-3">
                         <label className="text-[10px] font-bold text-slate-400 uppercase block mb-2">Endereço</label>
                         <div className="space-y-2">
-                          <input type="text" placeholder="Rua" value={editedAddressDetails.street}
-                            onChange={e => setEditedAddressDetails({...editedAddressDetails, street: e.target.value})}
+                          <DraftInput delay={250} type="text" placeholder="Rua" value={editedAddressDetails.street}
+                            onCommit={v => setEditedAddressDetails(prev => ({ ...prev, street: v }))}
                             className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                           />
                           <div className="grid grid-cols-2 gap-2">
-                            <input type="text" placeholder="Número" value={editedAddressDetails.number}
-                              onChange={e => setEditedAddressDetails({...editedAddressDetails, number: e.target.value})}
+                            <DraftInput delay={250} type="text" placeholder="Número" value={editedAddressDetails.number}
+                              onCommit={v => setEditedAddressDetails(prev => ({ ...prev, number: v }))}
                               className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                             />
-                            <input type="text" placeholder="Complemento" value={editedAddressDetails.complement}
-                              onChange={e => setEditedAddressDetails({...editedAddressDetails, complement: e.target.value})}
+                            <DraftInput delay={250} type="text" placeholder="Complemento" value={editedAddressDetails.complement}
+                              onCommit={v => setEditedAddressDetails(prev => ({ ...prev, complement: v }))}
                               className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                             />
                           </div>
-                          <input type="text" placeholder="Bairro" value={editedAddressDetails.district}
-                            onChange={e => setEditedAddressDetails({...editedAddressDetails, district: e.target.value})}
+                          <DraftInput delay={250} type="text" placeholder="Bairro" value={editedAddressDetails.district}
+                            onCommit={v => setEditedAddressDetails(prev => ({ ...prev, district: v }))}
                             className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                           />
                           <div className="grid grid-cols-3 gap-2">
-                            <input type="text" placeholder="Cidade" value={editedAddressDetails.city}
-                              onChange={e => setEditedAddressDetails({...editedAddressDetails, city: e.target.value})}
+                            <DraftInput delay={250} type="text" placeholder="Cidade" value={editedAddressDetails.city}
+                              onCommit={v => setEditedAddressDetails(prev => ({ ...prev, city: v }))}
                               className="col-span-2 w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                             />
-                            <input type="text" placeholder="UF" value={editedAddressDetails.state}
-                              onChange={e => setEditedAddressDetails({...editedAddressDetails, state: e.target.value})}
+                            <DraftInput delay={250} type="text" placeholder="UF" value={editedAddressDetails.state}
+                              onCommit={v => setEditedAddressDetails(prev => ({ ...prev, state: v }))}
                               className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                             />
                           </div>
-                          <input type="text" placeholder="CEP" value={editedAddressDetails.zip}
-                            onChange={e => setEditedAddressDetails({...editedAddressDetails, zip: e.target.value})}
+                          <DraftInput delay={250} type="text" placeholder="CEP" value={editedAddressDetails.zip}
+                            onCommit={v => setEditedAddressDetails(prev => ({ ...prev, zip: v }))}
                             className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-sm outline-none focus:border-primary"
                           />
                         </div>
@@ -1667,9 +1667,11 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                 </div>
                 <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-2xl border border-slate-100 dark:border-slate-700/50">
                   {isEditingAddress ? (
-                    <textarea
+                    <DraftInput
+                      multiline
+                      delay={250}
                       value={editedAddress}
-                      onChange={e => setEditedAddress(e.target.value)}
+                      onCommit={v => setEditedAddress(v)}
                       placeholder="Cole aqui o texto original do pedido do WhatsApp..."
                       className="w-full h-40 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-700 dark:text-slate-300 outline-none resize-none focus:border-primary"
                     />

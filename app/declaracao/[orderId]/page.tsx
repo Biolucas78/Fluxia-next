@@ -211,7 +211,7 @@ function DeclarationContent() {
         .border-r { border-right: 1px solid black; }
       `}} />
 
-      <div className="no-print mb-6 p-4 bg-slate-100 flex justify-between items-center rounded-2xl border border-slate-200 sticky top-0 z-50 shadow-sm backdrop-blur-md bg-white/80">
+      <div className="no-print mb-6 p-4 bg-slate-100 flex justify-between items-center rounded-2xl border border-slate-200 sticky top-0 z-50 shadow-sm">
         <div className="flex gap-3">
           <button 
             onClick={() => {

@@ -430,7 +430,6 @@ function OrderCard({
 
   return (
     <motion.div
-      layout
       ref={cardRef}
       onClick={handleCardClick}
       onDoubleClick={handleCardDoubleClick}

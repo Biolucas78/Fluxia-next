@@ -62,12 +62,22 @@ interface SortableOrderCardProps {
   onMoveOrder: (order: Order, direction: 'next' | 'prev') => void;
   onDeleteOrder: (orderId: string) => void;
   onArchiveOrder: (orderId: string) => void;
-  onClick: () => void;
+  onOrderClick: (order: Order) => void;
   selected: boolean;
   onToggleSelect: (id: string) => void;
 }
 
-function SortableOrderCard(props: SortableOrderCardProps) {
+// Função que nunca muda de identidade mas sempre chama a versão mais recente.
+// Assim os cards (React.memo) não redesenham só porque o pai criou funções novas.
+function useStableCallback<T extends (...args: any[]) => any>(fn: T): T {
+  const ref = React.useRef(fn);
+  ref.current = fn;
+  return React.useCallback(((...args: any[]) => ref.current(...args)) as T, []);
+}
+
+// Desempenho (Macs antigos): o card só redesenha quando o pedido, a seleção ou as funções mudam.
+const SortableOrderCard = React.memo(function SortableOrderCard({ onOrderClick, ...props }: SortableOrderCardProps) {
+  const handleClick = React.useCallback(() => onOrderClick(props.order), [onOrderClick, props.order]);
   const {
     attributes,
     listeners,
@@ -91,10 +101,10 @@ function SortableOrderCard(props: SortableOrderCardProps) {
 
   return (
     <div ref={setNodeRef} style={style} {...attributes} {...listeners} className="mb-3">
-      <OrderCard {...props} />
+      <OrderCard {...props} onClick={handleClick} />
     </div>
   );
-}
+});
 
 export default function KanbanBoard({ orders, onUpdateOrder, onMoveOrder, onDeleteOrder, onArchiveOrder, onAddOrder, searchQuery, initialOpenOrder }: KanbanBoardProps) {
   const router = useRouter();
@@ -161,7 +171,13 @@ export default function KanbanBoard({ orders, onUpdateOrder, onMoveOrder, onDele
     // Gravar a cada coluna atravessada faria, por ex., passar por "Emb. Prontas" já dar baixa
     // na prateleira.
     if (overColumnId) {
-      setDragPreview(overColumnId === activeOrder.status ? null : { id: activeOrder.id, status: overColumnId });
+      const target = overColumnId;
+      // Só muda (e redesenha) quando a coluna sob o mouse muda de verdade
+      setDragPreview(prev => {
+        if (target === activeOrder.status) return null;
+        if (prev && prev.id === activeOrder.id && prev.status === target) return prev;
+        return { id: activeOrder.id, status: target };
+      });
     }
   };
 
@@ -484,6 +500,35 @@ export default function KanbanBoard({ orders, onUpdateOrder, onMoveOrder, onDele
     setArchiveModal({ open: false, availableMonths: [] });
   };
 
+  // ─── Desempenho (Macs antigos) ───────────────────────────────────────────────
+  // Funções estáveis + listas por coluna reaproveitadas: arrastar um card, digitar na busca
+  // ou abrir o modal não redesenha mais todos os cards de todas as colunas.
+  const stableUpdateOrder = useStableCallback(onUpdateOrder);
+  const stableMoveOrder = useStableCallback(onMoveOrder);
+  const stableDeleteOrder = useStableCallback(onDeleteOrder);
+  const stableArchiveOrder = useStableCallback(onArchiveOrder);
+  const stableToggleSelect = useStableCallback(handleToggleSelect);
+  const stableSelectAll = useStableCallback(handleSelectAllInColumn);
+  const stableManualSync = useStableCallback(handleManualSyncAll);
+  const stableArchiveOld = useStableCallback(handleArchiveOldOrders);
+
+  const prevColumnsRef = React.useRef<Record<string, Order[]>>({});
+  const ordersByColumn = useMemo(() => {
+    const next: Record<string, Order[]> = {};
+    COLUMNS.forEach(c => { next[c.id] = []; });
+    filteredOrders.forEach(o => {
+      const status = dragPreview?.id === o.id ? dragPreview.status : o.status;
+      if (next[status]) next[status].push(o);
+    });
+    // Coluna com os mesmos pedidos de antes: devolve a mesma lista (a coluna não redesenha)
+    for (const id of Object.keys(next)) {
+      const prev = prevColumnsRef.current[id];
+      if (prev && prev.length === next[id].length && prev.every((o, i) => o === next[id][i])) next[id] = prev;
+    }
+    prevColumnsRef.current = next;
+    return next;
+  }, [filteredOrders, dragPreview]);
+
   return (
     <DndContext
       sensors={sensors}
@@ -675,17 +720,17 @@ export default function KanbanBoard({ orders, onUpdateOrder, onMoveOrder, onDele
             <KanbanColumn 
               key={column.id}
               column={column}
-              orders={filteredOrders.filter(o => (dragPreview?.id === o.id ? dragPreview.status : o.status) === column.id)}
-              onUpdateOrder={onUpdateOrder}
-              onMoveOrder={onMoveOrder}
-              onDeleteOrder={onDeleteOrder}
-              onArchiveOrder={onArchiveOrder}
+              orders={ordersByColumn[column.id]}
+              onUpdateOrder={stableUpdateOrder}
+              onMoveOrder={stableMoveOrder}
+              onDeleteOrder={stableDeleteOrder}
+              onArchiveOrder={stableArchiveOrder}
               onOrderClick={setSelectedOrder}
               selectedOrderIds={selectedOrderIds}
-              onToggleSelect={handleToggleSelect}
-              onSelectAll={() => handleSelectAllInColumn(column.id)}
-              onManualSync={handleManualSyncAll}
-              onArchiveOldOrders={column.id === 'entregue' ? handleArchiveOldOrders : undefined}
+              onToggleSelect={stableToggleSelect}
+              onSelectAll={stableSelectAll}
+              onManualSync={stableManualSync}
+              onArchiveOldOrders={column.id === 'entregue' ? stableArchiveOld : undefined}
               isSyncingAll={isSyncingAll}
             />
           ))}
@@ -914,7 +959,7 @@ interface KanbanColumnProps {
   onOrderClick: (order: Order) => void;
   selectedOrderIds: Set<string>;
   onToggleSelect: (id: string) => void;
-  onSelectAll: () => void;
+  onSelectAll: (columnId: OrderStatus) => void;
   onManualSync: () => void;
   onArchiveOldOrders?: () => void;
   isSyncingAll: boolean;
@@ -975,7 +1020,7 @@ const KanbanColumn = React.memo(function KanbanColumn({
           )}
           {orders.length > 0 && (
             <button 
-              onClick={onSelectAll}
+              onClick={() => onSelectAll(column.id)}
               className={`flex items-center gap-1.5 px-2 py-1 hover:bg-white/20 rounded-lg transition-all ${column.textColor}`}
               title="Selecionar Todos"
             >
@@ -992,21 +1037,20 @@ const KanbanColumn = React.memo(function KanbanColumn({
 
       <SortableContext items={orders.map(o => o.id)} strategy={verticalListSortingStrategy}>
         <div className="flex-1 bg-slate-100/50 dark:bg-slate-800/30 rounded-2xl p-2 overflow-y-auto custom-scrollbar border border-slate-200/50 dark:border-slate-700/50 min-h-[150px]">
-          <AnimatePresence mode="popLayout">
-            {orders.map(order => (
-              <SortableOrderCard 
-                key={order.id} 
-                order={order} 
-                onUpdateOrder={onUpdateOrder}
-                onMoveOrder={onMoveOrder}
-                onDeleteOrder={onDeleteOrder}
-                onArchiveOrder={onArchiveOrder}
-                onClick={() => onOrderClick(order)}
-                selected={selectedOrderIds.has(order.id)}
-                onToggleSelect={onToggleSelect}
-              />
-            ))}
-          </AnimatePresence>
+          {/* Sem animação de reposicionamento (popLayout): media todos os cards a cada mudança — travava o Safari */}
+          {orders.map(order => (
+            <SortableOrderCard
+              key={order.id}
+              order={order}
+              onUpdateOrder={onUpdateOrder}
+              onMoveOrder={onMoveOrder}
+              onDeleteOrder={onDeleteOrder}
+              onArchiveOrder={onArchiveOrder}
+              onOrderClick={onOrderClick}
+              selected={selectedOrderIds.has(order.id)}
+              onToggleSelect={onToggleSelect}
+            />
+          ))}
           
           {orders.length === 0 && (
             <div className="h-full flex flex-col items-center justify-center opacity-20 py-12">
