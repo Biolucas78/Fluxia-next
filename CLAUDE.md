@@ -36,6 +36,25 @@ Sempre usar `adminDb` de `lib/firebase-admin.ts` nas rotas de API — nunca inic
 - Cards deletados vão para a Lixeira
 - Cards arquivados continuam computando no dashboard
 
+### Produção por item, prateleira e Estoque (2026-12)
+Regras puras em `lib/production.ts` (testadas por simulação, sem tela); gravação em `useOrders` (`lib/hooks.ts`).
+- **Contadores por item** (`ProductItem`): `separatedQty`, `producedQty` (pronta = selada e na prateleira), `shortQty` (desfalque: perdeu prontas que estavam no pedido), `stockQty` (unidades que vieram do Estoque, sempre ≤ sep+prod). A coluna Pedidos → Emb. Separadas → Emb. Prontas é **consequência** desses números (`computeAutoStatus`). Pedido antigo sem contadores: deduzidos de status+checked (`legacyCounts`). Toda gravação de pedido passa por `normalizeOrderUpdate` (só recalcula se mudou `products`/`status` em coluna de produção).
+- **Prioridade de envio** (`shipBy`/`shipByMode`, `ShipPriority.tsx`): hoje/amanhã/semana/próxima semana; `compareOrderRank` decide quem recebe primeiro na separação/produção e quem perde por último numa retirada.
+- **Chave do produto** `productKey()` = nome+peso+moagem normalizada+`_pers`; agrupa itens iguais entre pedidos.
+- **Sobra da prateleira** (prontas sem pedido): `settings/shelf_surplus_{dev|prod}`. **Estoque** (pacotes com zíper de café que sobrou, contam como embalagem SEPARADA, sem pedido): `settings/estoque_pacotes_{dev|prod}`. Mesmo formato `ShelfSurplus` (`{[productKey]: {qty, name, weight, grindType, productionNotes?}}`), hook `useShelfSurplus(kind)`.
+- **Pedido novo** (`handleOrderCreated` → `captureSurplus`): pega primeiro a sobra da prateleira (como prontas), depois o Estoque (como separadas, soma `stockQty`). Toast avisa.
+- **Pulo de coluna** (Pedidos/Separadas → Caixa Montada ou além sem tudo pronto): `jumpNeeds` + janela `ShelfDecisionHost` (fila em `lib/shelf-decision.ts`) pergunta quanto saiu da prateleira antes de mexer em outros pedidos.
+- **Retirar da prateleira** (`withdrawFromShelf`): tira da sobra primeiro, depois dos pedidos de menor prioridade (viram desfalque/vermelho e podem voltar de coluna); separadas podem ser "emprestadas" em cascata.
+- **Gestão da prateleira / do Estoque** (`ShelfManagerModal`, botões no Dashboard): colocar/retirar qualquer produto com prévia. Prateleira: `adjustShelf` (colocar completa pedidos como prontas, resto vira sobra). Estoque: `adjustStock` — colocar completa quem espera como separadas; **retirar só mexe no Estoque livre, nunca em pedido**.
+- **Histórico/Retornar** (`/api/separation-history`, coleção `separation_history[_dev]`): guarda os pedidos afetados + sobra + Estoque de antes; "Retornar" restaura os três.
+- **Planejamento de torra**: `roastUnits()` — unidades do Estoque não contam como café a torrar (o café já está no pacote). Campo "Em pacotes" no card = kg do Estoque livre (drip 0,1 kg/un), somado ao disponível.
+- **Permissão**: `settings/*` só é gravável por admin (regra padrão do `firestore.rules`); `orders` também por `gestor_vendas`. Quem opera a produção precisa ser admin, senão a sobra/Estoque não grava.
+
+### Desempenho (Macs antigos da torrefação, 4 GB)
+- Gravar um pedido redesenha a tela toda (todos os pedidos vêm por `onSnapshot` sem filtro). **Campo de texto que grava pedido usa `components/DraftInput.tsx`** (grava após 0,7 s sem digitar, ao sair, Enter ou fechar) — nunca `onChange={(e) => onUpdateOrder(...)}` direto.
+- Funções do Vercel em São Paulo (`vercel.json` → `regions: ["gru1"]`); antes rodavam em Washington (`iad1`). Região do banco Firestore `fluxia-prod` não confirmada.
+- Próximo passo possível: não baixar arquivados/entregues antigos na carga inicial (Dashboard e Recorrência usam histórico — precisa de plano).
+
 ### CRM Leads
 - Funis separados por papel (admin, gestor_vendas, gestor_trafego)
 - Webhook em `/api/leads/webhook` recebe leads do Make.com
