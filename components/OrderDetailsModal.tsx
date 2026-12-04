@@ -8,6 +8,7 @@ import { Order, OrderStatus } from '@/lib/types';
 import { useClientData, useUser } from '@/lib/hooks';
 import { ShipPriorityToggle } from './ShipPriority';
 import ItemProgress from './ItemProgress';
+import DraftInput from './DraftInput';
 import { lineShort } from '@/lib/production';
 import { 
   X, 
@@ -2892,12 +2893,10 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                     </button>
                   </div>
                   <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-2xl border border-slate-100 dark:border-slate-700/50 focus-within:border-primary/50 transition-all">
-                    <textarea 
-                      value={editedObservations}
-                      onChange={(e) => {
-                        setEditedObservations(e.target.value);
-                        onUpdateOrder({ ...order, observations: e.target.value });
-                      }}
+                    <DraftInput 
+                      multiline
+                      value={order.observations || ''}
+                      onCommit={(v) => onUpdateOrder({ ...order, observations: v })}
                       placeholder="Adicione observações importantes sobre este pedido..."
                       className="w-full h-32 bg-transparent text-sm text-slate-700 dark:text-slate-300 leading-relaxed italic outline-none resize-none custom-scrollbar"
                     />
@@ -2912,37 +2911,37 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                     <div className="grid grid-cols-4 gap-4">
                       <div className="space-y-1">
                         <p className="text-[10px] text-slate-400 uppercase font-bold">Largura</p>
-                        <input 
+                        <DraftInput 
                           type="number"
                           value={order.boxDimensions?.width || suggestedBox.w}
-                          onChange={(e) => onUpdateOrder({ ...order, boxDimensions: { ... (order.boxDimensions || { width: suggestedBox.w, height: suggestedBox.h, length: suggestedBox.l }), width: parseInt(e.target.value) || 0 } })}
+                          onCommit={(v) => onUpdateOrder({ ...order, boxDimensions: { ... (order.boxDimensions || { width: suggestedBox.w, height: suggestedBox.h, length: suggestedBox.l }), width: parseInt(v) || 0 } })}
                           className="w-full text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl py-2 px-3 outline-none focus:ring-2 focus:ring-primary/20"
                         />
                       </div>
                       <div className="space-y-1">
                         <p className="text-[10px] text-slate-400 uppercase font-bold">Altura</p>
-                        <input 
+                        <DraftInput 
                           type="number"
                           value={order.boxDimensions?.height || suggestedBox.h}
-                          onChange={(e) => onUpdateOrder({ ...order, boxDimensions: { ... (order.boxDimensions || { width: suggestedBox.w, height: suggestedBox.h, length: suggestedBox.l }), height: parseInt(e.target.value) || 0 } })}
+                          onCommit={(v) => onUpdateOrder({ ...order, boxDimensions: { ... (order.boxDimensions || { width: suggestedBox.w, height: suggestedBox.h, length: suggestedBox.l }), height: parseInt(v) || 0 } })}
                           className="w-full text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl py-2 px-3 outline-none focus:ring-2 focus:ring-primary/20"
                         />
                       </div>
                       <div className="space-y-1">
                         <p className="text-[10px] text-slate-400 uppercase font-bold">Comprimento</p>
-                        <input 
+                        <DraftInput 
                           type="number"
                           value={order.boxDimensions?.length || suggestedBox.l}
-                          onChange={(e) => onUpdateOrder({ ...order, boxDimensions: { ... (order.boxDimensions || { width: suggestedBox.w, height: suggestedBox.h, length: suggestedBox.l }), length: parseInt(e.target.value) || 0 } })}
+                          onCommit={(v) => onUpdateOrder({ ...order, boxDimensions: { ... (order.boxDimensions || { width: suggestedBox.w, height: suggestedBox.h, length: suggestedBox.l }), length: parseInt(v) || 0 } })}
                           className="w-full text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl py-2 px-3 outline-none focus:ring-2 focus:ring-primary/20"
                         />
                       </div>
                       <div className="space-y-1">
                         <p className="text-[10px] text-slate-400 uppercase font-bold">Peso (g)</p>
-                        <input 
+                        <DraftInput 
                           type="number"
                           value={order.boxWeight || totalWeightG}
-                          onChange={(e) => onUpdateOrder({ ...order, boxWeight: parseInt(e.target.value) || 0 })}
+                          onCommit={(v) => onUpdateOrder({ ...order, boxWeight: parseInt(v) || 0 })}
                           className="w-full text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl py-2 px-3 outline-none focus:ring-2 focus:ring-primary/20"
                         />
                       </div>
@@ -3218,16 +3217,16 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                         <div className="space-y-2">
                           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">Código de Rastreio</label>
                           <div className="flex gap-2">
-                            <input 
+                            <DraftInput 
                               type="text"
                               value={order.trackingNumber || ''}
-                              onChange={(e) => onUpdateOrder({
+                              onCommit={(v) => onUpdateOrder({
                                 ...order,
-                                trackingNumber: e.target.value,
+                                trackingNumber: v,
                                 statusHistory: [
                                   ...(order.statusHistory || []),
                                   {
-                                    action: `Alterou código de rastreio para: ${e.target.value || 'Vazio'}`,
+                                    action: `Alterou código de rastreio para: ${v || 'Vazio'}`,
                                     timestamp: new Date().toISOString()
                                   }
                                 ]
