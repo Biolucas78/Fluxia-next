@@ -11,6 +11,8 @@ import ShippingDataReviewModal from './ShippingDataReviewModal';
 import { motion, AnimatePresence } from 'motion/react';
 import { calculateWeightInKg } from '@/lib/parser';
 import { useUser } from '@/lib/hooks';
+import { getShipPriority, getLineCounts, lineShort } from '@/lib/production';
+import { ShipPriorityToggle, ShipPriorityBadge, SHIP_PRIORITY_STYLES } from './ShipPriority';
 
 interface OrderCardProps {
   key?: React.Key;
@@ -403,6 +405,8 @@ function OrderCard({
     return state ? `${abbrCity} - ${state.toUpperCase()}` : abbrCity;
   }, [order.address, order.addressDetails]);
 
+  const shipPriority = ['enviado', 'entregue'].includes(order.status) ? null : getShipPriority(order);
+
   const delayAlert = useMemo(() => {
     if (order.status === 'entregue' || order.status === 'enviado') return null;
     
@@ -433,7 +437,9 @@ function OrderCard({
       className={`order-card bg-white dark:bg-slate-900 p-3 rounded-xl shadow-sm border transition-all cursor-pointer relative group ${
         selected ? 'ring-2 ring-primary border-primary' : ''
       } ${
-        order.status === 'entregue' 
+        shipPriority && SHIP_PRIORITY_STYLES[shipPriority].border
+          ? SHIP_PRIORITY_STYLES[shipPriority].border
+          : order.status === 'entregue'
           ? 'border-emerald-200 dark:border-emerald-900/50 shadow-[0_0_15px_rgba(16,185,129,0.1)]' 
           : delayAlert?.level === 'critical'
           ? 'border-red-300 dark:border-red-800 shadow-[0_0_10px_rgba(239,68,68,0.2)]'
@@ -535,6 +541,7 @@ function OrderCard({
             {new Date(order.createdAt).toLocaleDateString('pt-BR')} às {new Date(order.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
           </div>
           <div className={`flex flex-wrap items-center gap-1 mt-1 ${isExpanded ? 'hidden' : ''}`}>
+            <ShipPriorityBadge priority={shipPriority} />
             {getStatusBadge()}
             {getOriginBadge()}
             {order.isSample && (
@@ -571,6 +578,17 @@ function OrderCard({
               {order.shelfRemovals.reduce((a, r) => a + r.qty, 0)}R
             </span>
           )}
+          {(() => {
+            const short = order.products.reduce((a, p) => a + lineShort(order, p), 0);
+            return short > 0 ? (
+              <span
+                className="text-[8px] font-black text-white bg-red-500 px-1 py-0.5 rounded-md"
+                title={`Desfalcado: faltam ${short} embalagem(ns) que saíram deste pedido`}
+              >
+                FALTA {short}
+              </span>
+            ) : null;
+          })()}
           <span className="text-[10px] font-bold text-slate-400">
             {order.products.filter(p => p.checked).length}/{order.products.length}
           </span>
@@ -626,6 +644,12 @@ function OrderCard({
           </div>
         )}
 
+        {!['enviado', 'entregue'].includes(order.status) && (
+          <div className="mb-3">
+            <ShipPriorityToggle order={order} onUpdateOrder={onUpdateOrder} />
+          </div>
+        )}
+
         <div className="space-y-2 border-t border-slate-100 dark:border-slate-800 pt-3">
           <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex justify-between items-center">
             <span>Produtos</span>
@@ -661,6 +685,28 @@ function OrderCard({
                     );
                   })()}
                 </span>
+                {(() => {
+                  // Desfalque: perdeu embalagens pra outro pedido / ajuste da prateleira
+                  const short = lineShort(order, product);
+                  if (short > 0) {
+                    const c = getLineCounts(order, product);
+                    return (
+                      <span className="ml-auto text-[9px] font-black text-red-600 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 px-1 rounded whitespace-nowrap" title={`Faltam ${short} embalagem(ns) que saíram deste pedido`}>
+                        {c.prod}/{product.quantity}
+                      </span>
+                    );
+                  }
+                  // Andamento parcial (ex: 2 de 5 já prontas na prateleira)
+                  if (!['pedidos', 'embalagens_separadas'].includes(order.status) || product.quantity <= 1) return null;
+                  const c = getLineCounts(order, product);
+                  const parts: string[] = [];
+                  if (c.prod > 0 && c.prod < product.quantity) parts.push(`${c.prod} pronta${c.prod > 1 ? 's' : ''}`);
+                  if (c.sep > 0 && c.sep + c.prod < product.quantity) parts.push(`${c.sep} separada${c.sep > 1 ? 's' : ''}`);
+                  if (order.status === 'pedidos' && c.prod > 0 && c.prod === product.quantity) parts.push('prontas');
+                  return parts.length ? (
+                    <span className="ml-auto text-[9px] font-bold text-amber-600 whitespace-nowrap">{parts.join(' · ')}</span>
+                  ) : null;
+                })()}
               </label>
             ))}
           </div>

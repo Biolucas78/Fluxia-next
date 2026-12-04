@@ -108,6 +108,7 @@ export default function KanbanBoard({ orders, onUpdateOrder, onMoveOrder, onDele
   }, [initialOpenOrderId]);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
+  const [dragPreview, setDragPreview] = useState<{ id: string; status: OrderStatus } | null>(null);
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [filterTag, setFilterTag] = useState<string>('all');
@@ -156,37 +157,45 @@ export default function KanbanBoard({ orders, onUpdateOrder, onMoveOrder, onDele
       overColumnId = overData.order.status;
     }
 
-    if (overColumnId && activeOrder.status !== overColumnId) {
-      // Move between columns
-      const currentIndex = COLUMNS.findIndex(c => c.id === activeOrder.status);
-      const newIndex = COLUMNS.findIndex(c => c.id === overColumnId);
-      const isMovingForward = newIndex > currentIndex;
-      
-      let updatedProducts = activeOrder.products;
-      
-      if (isMovingForward) {
-        if (overColumnId === 'embalagens_separadas' || overColumnId === 'embalagens_prontas') {
-          updatedProducts = activeOrder.products.map((p: any) => ({ ...p, checked: false }));
-        }
-      } else {
-        updatedProducts = activeOrder.products.map((p: any) => ({ ...p, checked: false }));
-      }
-
-      const updatedOrder = { 
-        ...activeOrder, 
-        status: overColumnId, 
-        products: updatedProducts,
-        statusHistory: [
-          ...(activeOrder.statusHistory || []),
-          { status: overColumnId, timestamp: new Date().toISOString(), ...(userProfile ? { userId: userProfile.uid, userName: userProfile.email } : {}) }
-        ]
-      };
-      onUpdateOrder(updatedOrder);
+    // Só mostra o card na coluna sob o mouse; a gravação acontece ao soltar (handleDragEnd).
+    // Gravar a cada coluna atravessada faria, por ex., passar por "Emb. Prontas" já dar baixa
+    // na prateleira.
+    if (overColumnId) {
+      setDragPreview(overColumnId === activeOrder.status ? null : { id: activeOrder.id, status: overColumnId });
     }
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
+    const preview = dragPreview;
+    const original = activeOrder;
+    setDragPreview(null);
     setActiveOrder(null);
+    if (!preview || !original || preview.id !== original.id || preview.status === original.status) return;
+    if (!event.over) return;
+
+    const overColumnId = preview.status;
+    const currentIndex = COLUMNS.findIndex(c => c.id === original.status);
+    const newIndex = COLUMNS.findIndex(c => c.id === overColumnId);
+    const isMovingForward = newIndex > currentIndex;
+
+    let updatedProducts = original.products;
+    if (isMovingForward) {
+      if (overColumnId === 'embalagens_separadas' || overColumnId === 'embalagens_prontas') {
+        updatedProducts = original.products.map((p: any) => ({ ...p, checked: false }));
+      }
+    } else {
+      updatedProducts = original.products.map((p: any) => ({ ...p, checked: false }));
+    }
+
+    onUpdateOrder({
+      ...original,
+      status: overColumnId,
+      products: updatedProducts,
+      statusHistory: [
+        ...(original.statusHistory || []),
+        { status: overColumnId, timestamp: new Date().toISOString(), ...(userProfile ? { userId: userProfile.uid, userName: userProfile.email } : {}) }
+      ]
+    });
   };
 
 
@@ -666,7 +675,7 @@ export default function KanbanBoard({ orders, onUpdateOrder, onMoveOrder, onDele
             <KanbanColumn 
               key={column.id}
               column={column}
-              orders={filteredOrders.filter(o => o.status === column.id)}
+              orders={filteredOrders.filter(o => (dragPreview?.id === o.id ? dragPreview.status : o.status) === column.id)}
               onUpdateOrder={onUpdateOrder}
               onMoveOrder={onMoveOrder}
               onDeleteOrder={onDeleteOrder}
@@ -684,9 +693,11 @@ export default function KanbanBoard({ orders, onUpdateOrder, onMoveOrder, onDele
 
         <AnimatePresence mode="wait">
           {selectedOrder && (
-            <OrderDetailsModal 
+            <OrderDetailsModal
               key={selectedOrder.id}
-              order={selectedOrder}
+              // Versão ao vivo do pedido: reflete contadores recalculados e mudanças canceladas
+              // na janela "De onde vieram as embalagens?".
+              order={orders.find(o => o.id === selectedOrder.id) ?? selectedOrder}
               onClose={() => setSelectedOrder(null)}
               onUpdateOrder={handleUpdateFromModal}
               onArchiveOrder={onArchiveOrder}

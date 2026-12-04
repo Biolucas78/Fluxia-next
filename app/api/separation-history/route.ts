@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebase-admin';
 
-const COLLECTION = 'separation_history';
+// Teste local (npm run dev) usa coleção própria, pra não misturar com o histórico de produção
+const COLLECTION = process.env.NODE_ENV === 'development' ? 'separation_history_dev' : 'separation_history';
 const MAX_ENTRIES = 10;
 
 // GET — buscar histórico
@@ -21,7 +22,7 @@ export async function GET() {
 // POST — salvar nova entrada
 export async function POST(request: NextRequest) {
   try {
-    const { tipo, descricao, snapshot } = await request.json();
+    const { tipo, descricao, snapshot, surplus, stock } = await request.json();
     if (!snapshot || !Array.isArray(snapshot)) {
       return NextResponse.json({ ok: false, error: 'snapshot obrigatorio' }, { status: 400 });
     }
@@ -30,6 +31,10 @@ export async function POST(request: NextRequest) {
       tipo: tipo || 'minicard',
       descricao: descricao || 'Separacao de embalagens',
       snapshot,
+      // sobra da prateleira antes da operação (o "Retornar" volta ela também)
+      ...(surplus ? { surplus } : {}),
+      // Estoque (pacotes com zíper) antes da operação
+      ...(stock ? { stock } : {}),
       timestamp: new Date().toISOString(),
     });
     // Manter apenas os 10 mais recentes

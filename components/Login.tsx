@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { signInWithCredential, GoogleAuthProvider } from 'firebase/auth';
+import { signInWithCredential, signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
 import { auth } from '@/lib/firebase';
 import { Loader2 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
@@ -29,6 +29,27 @@ export default function Login() {
   const [scriptReady, setScriptReady] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const buttonRef = useRef<HTMLDivElement>(null);
+  // O botão do Google Identity Services só funciona em endereços cadastrados no cliente OAuth
+  // (Google Cloud) — no teste local (localhost) oferece também o login por janela do Firebase.
+  const [isLocalhost, setIsLocalhost] = useState(false);
+  useEffect(() => {
+    setIsLocalhost(['localhost', '127.0.0.1'].includes(window.location.hostname));
+  }, []);
+
+  const handleLocalPopupLogin = async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      await signInWithPopup(auth, new GoogleAuthProvider());
+    } catch (error: any) {
+      console.error('Error logging in (popup):', error);
+      const msg = describeError(error);
+      setErrorMsg(msg);
+      toast.error('Erro ao fazer login: ' + msg, { duration: 10000 });
+    } finally {
+      setLoading(false);
+    }
+  };
 
   // Carrega o script do Google Identity Services
   useEffect(() => {
@@ -92,6 +113,19 @@ export default function Login() {
           {!scriptReady && !errorMsg && <Loader2 className="animate-spin size-5 text-primary" />}
           <div ref={buttonRef} />
         </div>
+
+        {isLocalhost && (
+          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Ambiente de teste (localhost)</p>
+            <button
+              onClick={handleLocalPopupLogin}
+              disabled={loading}
+              className="w-full py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+            >
+              Entrar com Google (janela)
+            </button>
+          </div>
+        )}
 
         {loading && (
           <div className="mt-4 flex justify-center">

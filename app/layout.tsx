@@ -4,6 +4,7 @@ import './globals.css';
 import ToasterProvider from '@/components/ToasterProvider';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import { UserProvider } from '@/components/UserProvider';
+import ShelfDecisionHost from '@/components/ShelfDecisionHost';
 
 const inter = Inter({ subsets: ['latin'] });
 
@@ -31,6 +32,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <ErrorBoundary>
           <UserProvider>
             <ToasterProvider />
+            <ShelfDecisionHost />
             {children}
           </UserProvider>
         </ErrorBoundary>

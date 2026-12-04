@@ -6,6 +6,9 @@ import Image from 'next/image';
 import { toast } from 'react-hot-toast';
 import { Order, OrderStatus } from '@/lib/types';
 import { useClientData, useUser } from '@/lib/hooks';
+import { ShipPriorityToggle } from './ShipPriority';
+import ItemProgress from './ItemProgress';
+import { lineShort } from '@/lib/production';
 import { 
   X, 
   MapPin,
@@ -1323,7 +1326,7 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
             <div className="h-10 w-px bg-slate-100 dark:bg-slate-800 shrink-0" />
 
             <div className="flex-1">
-              <div className="flex items-center gap-4 mb-1">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-1">
                 <h2 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   {order.tradeName || order.clientName}
                   {order.isSample && (
@@ -1336,6 +1339,9 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                   <div className="size-1.5 rounded-full bg-white animate-pulse" />
                   {COLUMNS.find(c => c.id === order.status)?.title}
                 </div>
+                {!['enviado', 'entregue'].includes(order.status) && (
+                  <ShipPriorityToggle order={order} onUpdateOrder={onUpdateOrder} size="md" />
+                )}
               </div>
               <div className="flex items-center gap-3">
                 <p className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.2em]">
@@ -2769,11 +2775,13 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                         </div>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-2">
-                        <label 
-                          className={`flex-1 flex items-center gap-4 p-4 rounded-2xl border transition-all cursor-pointer ${
-                            product.checked 
-                              ? 'bg-emerald-50/50 border-emerald-100 dark:bg-emerald-900/10 dark:border-emerald-900/30' 
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label
+                          className={`flex-1 min-w-0 flex items-center gap-4 p-4 rounded-2xl border transition-all cursor-pointer ${
+                            lineShort(order, product) > 0
+                              ? 'bg-red-50 border-red-300 dark:bg-red-900/20 dark:border-red-800'
+                              : product.checked
+                              ? 'bg-emerald-50/50 border-emerald-100 dark:bg-emerald-900/10 dark:border-emerald-900/30'
                               : 'bg-white dark:bg-slate-900 border-slate-100 dark:border-slate-800 hover:border-primary/30'
                           }`}
                         >
@@ -2815,9 +2823,16 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
                             </p>
                           </div>
                         </label>
-                        
+
+                        <ItemProgress
+                          order={order}
+                          product={product}
+                          onUpdateOrder={onUpdateOrder}
+                          userInfo={userProfile ? { userId: userProfile.uid, userName: userProfile.email || undefined } : undefined}
+                        />
+
                         <div className="relative">
-                          <button 
+                          <button
                             onClick={() => setActiveMenuId(activeMenuId === product.id ? null : product.id)}
                             className="p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors"
                           >

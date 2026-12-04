@@ -13,6 +13,8 @@ import { missingFiscalFields } from '@/lib/cnpj';
 import { toast } from 'react-hot-toast';
 import CustomerSearchForm from './CustomerSearchForm';
 import QuickProductPicker, { buildSampleKit, type DraftProduct } from './QuickProductPicker';
+import { ShipPrioritySelector } from './ShipPriority';
+import { shipByForChoice } from '@/lib/production';
 
 // Garante que grindType sempre use a forma canônica, independente do que a IA retornar
 function normalizeGrindType(raw: string | undefined): 'moído' | 'grãos' | 'N/A' {
@@ -265,6 +267,7 @@ export default function WhatsAppImportModal({ onOrdersImported, onClose, existin
           hasBoleto: false,
           hasOrderDocument: false,
           createdAt: getSafeDate(po.orderDate),
+          ...(po.shipChoice ? shipByForChoice(po.shipChoice, getSafeDate(po.orderDate)) : {}),
           statusHistory: [{
             status: 'pedidos' as OrderStatus,
             timestamp: getSafeDate(po.orderDate)
@@ -545,6 +548,13 @@ Maria Oliveira: 5 pacotes Catuaí em grãos 500g"
                             {c === 'A vista' ? 'À vista' : c}
                           </button>
                         ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-slate-500 w-20">Envio:</span>
+                        <ShipPrioritySelector
+                          value={order.shipChoice || null}
+                          onChange={(choice) => updateOrder(idx, { shipChoice: choice })}
+                        />
                       </div>
                       <div className="flex flex-wrap items-center gap-3">
                         <div className="flex items-center gap-2">

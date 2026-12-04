@@ -72,7 +72,16 @@ interface QuickProductPickerProps {
   mappings?: ProductMapping[];
 }
 
-export default function QuickProductPicker({ products, onChange, onSampleKit, mappings }: QuickProductPickerProps) {
+interface ProductSelectorProps {
+  onAdd: (line: DraftProduct) => void;
+  onSampleKit?: (grind: string) => void;
+  /** Verbo do botão (padrão "Adicionar") */
+  addVerb?: string;
+}
+
+// Botões de produto/peso/moagem/personalizado/quantidade — usado no lançamento de pedidos e na
+// Gestão da prateleira / do Estoque (Dashboard).
+export function ProductSelector({ onAdd, onSampleKit, addVerb = 'Adicionar' }: ProductSelectorProps) {
   const [name, setName] = useState('Catuaí');
   const [weight, setWeight] = useState('250g');
   const [grind, setGrind] = useState<string>('grãos');
@@ -103,14 +112,105 @@ export default function QuickProductPicker({ products, onChange, onSampleKit, ma
       weight: drip === 'box' ? 'Cx' : drip === 'unit' ? 'Un' : weight,
       grindType: drip ? 'N/A' : grind,
     };
+    onAdd(line);
+    setQty(1);
+    setPersonalizado(false);
+  };
+
+  return (
+    <div className="bg-slate-100/70 dark:bg-slate-900/60 rounded-2xl p-3 space-y-2.5 border border-slate-200/70 dark:border-slate-700/70">
+      <div className="flex flex-wrap gap-1.5">
+        {PRODUCTS.map(p => (
+          <button key={p.name} type="button" onClick={() => pickProduct(p)} className={chip(name === p.name)}>
+            {p.label || p.name}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {drip === 'unit' ? (
+          DRIP_VARIETIES.map(v => (
+            <button key={v} type="button" onClick={() => setDripVariety(v)} className={chip(dripVariety === v)}>
+              {v}
+            </button>
+          ))
+        ) : (
+          <>
+            {WEIGHTS.map(w => (
+              <button key={w} type="button" disabled={!!drip} onClick={() => setWeight(w)} className={chip(!drip && weight === w, !!drip)}>
+                {w}
+              </button>
+            ))}
+            <span className="w-px h-5 bg-slate-300 dark:bg-slate-700 mx-1" />
+            {GRINDS.map(g => (
+              <button key={g} type="button" disabled={!!drip} onClick={() => setGrind(g)} className={chip(!drip && grind === g, !!drip)}>
+                {g === 'grãos' ? 'Grãos' : 'Moído'}
+              </button>
+            ))}
+          </>
+        )}
+        <button
+          type="button"
+          disabled={!persAllowed}
+          onClick={() => setPersonalizado(v => !v)}
+          className={`${chip(personalizado && persAllowed, !persAllowed)} ml-auto`}
+          title={persAllowed ? "Adiciona 'personalizado' ao nome do produto" : 'Não existe caixa de drip personalizada — use Drip (unidade)'}
+        >
+          Personalizado
+        </button>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-1">
+          <button type="button" onClick={() => setQty(q => Math.max(1, q - 1))} className="p-1.5 text-slate-400 hover:text-primary">
+            <Minus className="size-3.5" />
+          </button>
+          <input
+            type="number"
+            min={1}
+            value={qty}
+            onChange={(e) => setQty(parseInt(e.target.value) || 1)}
+            onFocus={(e) => e.target.select()}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAdd(); } }}
+            className="w-14 text-center bg-transparent text-sm font-black outline-none"
+          />
+          <button type="button" onClick={() => setQty(q => q + 1)} className="p-1.5 text-slate-400 hover:text-primary">
+            <Plus className="size-3.5" />
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={handleAdd}
+          className="flex-1 bg-primary hover:bg-primary/90 text-white rounded-xl py-2 px-3 text-xs font-bold flex items-center justify-center gap-1.5 transition-all"
+        >
+          <Plus className="size-3.5" />
+          {addVerb} {Math.max(1, qty)}x {previewText}{personalizado && persAllowed ? ' personalizado' : ''}
+        </button>
+      </div>
+
+      {onSampleKit && (
+        <button
+          type="button"
+          onClick={() => onSampleKit(grind)}
+          className="w-full flex items-center justify-center gap-1.5 text-[11px] font-bold text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 rounded-lg py-1.5 transition-all"
+          title="Troca os produtos pelo kit de amostra (6 itens) e marca o pedido como amostra"
+        >
+          <FlaskConical className="size-3.5" />
+          Kit de amostra ({grind === 'moído' ? 'moído' : 'grãos'})
+        </button>
+      )}
+    </div>
+  );
+}
+
+export default function QuickProductPicker({ products, onChange, onSampleKit, mappings }: QuickProductPickerProps) {
+  const handleAdd = (line: DraftProduct) => {
     const idx = products.findIndex(p => sameLine(p, line));
     if (idx >= 0) {
-      onChange(products.map((p, i) => (i === idx ? { ...p, quantity: p.quantity + q } : p)));
+      onChange(products.map((p, i) => (i === idx ? { ...p, quantity: p.quantity + line.quantity } : p)));
     } else {
       onChange([...products, line]);
     }
-    setQty(1);
-    setPersonalizado(false);
   };
 
   const updateLine = (i: number, patch: Partial<DraftProduct>) =>
@@ -212,88 +312,7 @@ export default function QuickProductPicker({ products, onChange, onSampleKit, ma
       )}
 
       {/* Seletor rápido */}
-      <div className="bg-slate-100/70 dark:bg-slate-900/60 rounded-2xl p-3 space-y-2.5 border border-slate-200/70 dark:border-slate-700/70">
-        <div className="flex flex-wrap gap-1.5">
-          {PRODUCTS.map(p => (
-            <button key={p.name} type="button" onClick={() => pickProduct(p)} className={chip(name === p.name)}>
-              {p.label || p.name}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {drip === 'unit' ? (
-            DRIP_VARIETIES.map(v => (
-              <button key={v} type="button" onClick={() => setDripVariety(v)} className={chip(dripVariety === v)}>
-                {v}
-              </button>
-            ))
-          ) : (
-            <>
-              {WEIGHTS.map(w => (
-                <button key={w} type="button" disabled={!!drip} onClick={() => setWeight(w)} className={chip(!drip && weight === w, !!drip)}>
-                  {w}
-                </button>
-              ))}
-              <span className="w-px h-5 bg-slate-300 dark:bg-slate-700 mx-1" />
-              {GRINDS.map(g => (
-                <button key={g} type="button" disabled={!!drip} onClick={() => setGrind(g)} className={chip(!drip && grind === g, !!drip)}>
-                  {g === 'grãos' ? 'Grãos' : 'Moído'}
-                </button>
-              ))}
-            </>
-          )}
-          <button
-            type="button"
-            disabled={!persAllowed}
-            onClick={() => setPersonalizado(v => !v)}
-            className={`${chip(personalizado && persAllowed, !persAllowed)} ml-auto`}
-            title={persAllowed ? "Adiciona 'personalizado' ao nome do produto" : 'Não existe caixa de drip personalizada — use Drip (unidade)'}
-          >
-            Personalizado
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-1">
-            <button type="button" onClick={() => setQty(q => Math.max(1, q - 1))} className="p-1.5 text-slate-400 hover:text-primary">
-              <Minus className="size-3.5" />
-            </button>
-            <input
-              type="number"
-              min={1}
-              value={qty}
-              onChange={(e) => setQty(parseInt(e.target.value) || 1)}
-              onFocus={(e) => e.target.select()}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAdd(); } }}
-              className="w-14 text-center bg-transparent text-sm font-black outline-none"
-            />
-            <button type="button" onClick={() => setQty(q => q + 1)} className="p-1.5 text-slate-400 hover:text-primary">
-              <Plus className="size-3.5" />
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={handleAdd}
-            className="flex-1 bg-primary hover:bg-primary/90 text-white rounded-xl py-2 px-3 text-xs font-bold flex items-center justify-center gap-1.5 transition-all"
-          >
-            <Plus className="size-3.5" />
-            Adicionar {Math.max(1, qty)}x {previewText}{personalizado && persAllowed ? ' personalizado' : ''}
-          </button>
-        </div>
-
-        {onSampleKit && (
-          <button
-            type="button"
-            onClick={() => onSampleKit(grind)}
-            className="w-full flex items-center justify-center gap-1.5 text-[11px] font-bold text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 rounded-lg py-1.5 transition-all"
-            title="Troca os produtos pelo kit de amostra (6 itens) e marca o pedido como amostra"
-          >
-            <FlaskConical className="size-3.5" />
-            Kit de amostra ({grind === 'moído' ? 'moído' : 'grãos'})
-          </button>
-        )}
-      </div>
+      <ProductSelector onAdd={handleAdd} onSampleKit={onSampleKit} />
     </div>
   );
 }

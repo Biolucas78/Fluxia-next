@@ -1,8 +1,11 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { toast } from 'react-hot-toast';
 import { Order, DashboardStats, UserProfile, UserRole, UserPermissions, Lead, CRMStats, AuthorizedEmail, AnalyticsStats, LeadHistory } from './types';
 import { calculateWeightInKg } from './parser';
+import { normalizeOrderUpdate, jumpNeeds, captureSurplus, isProductionStatus, ShelfSurplus, ShelfPlan } from './production';
+import { requestShelfDecision } from './shelf-decision';
 import { db, auth } from './firebase';
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, query, setDoc, getDoc, orderBy, where, getDocFromServer } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -171,10 +174,56 @@ export function useRecurrenceQueueReset() {
   return { resetAt, resetQueue };
 }
 
+// Sobra da prateleira: embalagens prontas que não pertencem a nenhum pedido (ver lib/production.ts).
+// Estoque: pacotes com zíper (café que sobrou da torra), sem pedido — contam como separadas.
+export type ShelfKind = 'prateleira' | 'estoque';
+const shelfSurplusDocId = (kind: ShelfKind) => {
+  const base = kind === 'estoque' ? 'estoque_pacotes' : 'shelf_surplus';
+  if (typeof window === 'undefined') return `${base}_prod`;
+  const isDev = process.env.NODE_ENV === 'development' || window.location.hostname.includes('ais-dev') || window.location.hostname.includes('localhost');
+  return isDev ? `${base}_dev` : `${base}_prod`;
+};
+
+export function useShelfSurplus(kind: ShelfKind = 'prateleira') {
+  const [surplus, setSurplus] = useState<ShelfSurplus>({});
+  const surplusRef = useRef<ShelfSurplus>({});
+
+  useEffect(() => {
+    let unsubDoc: (() => void) | undefined;
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      unsubDoc?.();
+      unsubDoc = undefined;
+      if (!user) return;
+      unsubDoc = onSnapshot(doc(db, 'settings', shelfSurplusDocId(kind)), (snap) => {
+        const items = (snap.exists() ? snap.data().items : null) || {};
+        surplusRef.current = items;
+        setSurplus(items);
+      }, (error) => console.warn(`[${kind}]`, error));
+    });
+    return () => { unsubDoc?.(); unsubAuth(); };
+  }, [kind]);
+
+  const saveSurplus = async (items: ShelfSurplus) => {
+    surplusRef.current = items;
+    setSurplus(items);
+    await setDoc(doc(db, 'settings', shelfSurplusDocId(kind)), sanitizeForFirestore({ items, updatedAt: new Date().toISOString() }));
+  };
+
+  return { surplus, surplusRef, saveSurplus };
+}
+
 export function useOrders() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
+  // Gravações ainda não refletidas pelo listener — evita que duas gravações seguidas
+  // (ex: mover vários pedidos de uma vez) calculem a prateleira com dados velhos.
+  const pendingRef = useRef<Map<string, Order>>(new Map());
+  // Lista sempre atual — handleUpdateOrder pode esperar a janela de confirmação.
+  const ordersRef = useRef<Order[]>(orders);
+  ordersRef.current = orders;
+  const { surplusRef, saveSurplus } = useShelfSurplus();
+  const { surplusRef: stockRef, saveSurplus: saveStock } = useShelfSurplus('estoque');
 
   useEffect(() => {
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
@@ -240,6 +289,7 @@ export function useOrders() {
           setOrders(prev => {
             let next = prev;
             snapshot.docChanges().forEach(change => {
+              pendingRef.current.delete(change.doc.id);
               const updated = { ...change.doc.data(), id: change.doc.id } as Order;
               if (change.type === 'added') {
                 if (!next.find(o => o.id === change.doc.id)) {
@@ -285,6 +335,38 @@ export function useOrders() {
       const collectionName = getCollectionName();
       await setDoc(doc(db, collectionName, order.id), sanitizedOrder);
 
+      // Pedido novo pega o que tiver na sobra da prateleira (prontas) e no Estoque (separadas),
+      // por prioridade, como tudo.
+      const hasFree = Object.keys(surplusRef.current).length > 0 || Object.keys(stockRef.current).length > 0;
+      if (isProductionStatus(order.status) && !order.archived && !order.isDeleted && hasFree) {
+        try {
+          const current = [
+            ...ordersRef.current.map(o => pendingRef.current.get(o.id) ?? o).filter(o => o.id !== order.id),
+            order,
+          ];
+          const cap = captureSurplus(current, surplusRef.current, new Date().toISOString(), stockRef.current);
+          if (cap.used.length > 0 || cap.usedStock.length > 0) {
+            cap.updates.forEach(o => pendingRef.current.set(o.id, o));
+            await Promise.all(cap.updates.map(o => updateDoc(doc(db, collectionName, o.id), sanitizeForFirestore({
+              status: o.status,
+              products: o.products,
+              statusHistory: o.statusHistory || [],
+              shelfRemovals: o.shelfRemovals || [],
+            }))));
+            if (cap.used.length > 0) await saveSurplus(cap.surplusAfter);
+            if (cap.usedStock.length > 0) await saveStock(cap.stockAfter);
+            const parts = [
+              ...(cap.used.length ? [`da sobra da prateleira: ${cap.used.map(u => `${u.qty}× ${u.display}`).join(', ')}`] : []),
+              ...(cap.usedStock.length ? [`do Estoque: ${cap.usedStock.map(u => `${u.qty}× ${u.display}`).join(', ')}`] : []),
+            ];
+            const names = [...new Set(cap.allocations.map(a => a.name))];
+            toast(`Pegou ${parts.join(' · ')} → ${names.join(', ')}`, { duration: 7000 });
+          }
+        } catch (e) {
+          console.warn('[sobra da prateleira] Não foi possível aplicar ao pedido novo:', e);
+        }
+      }
+
       // Salvar/atualizar cliente no banco e propagar para outros pedidos
       if (order.clientName && typeof window !== 'undefined') {
         try {
@@ -310,14 +392,51 @@ export function useOrders() {
     }
   };
 
-  const handleUpdateOrder = async (updatedOrder: Order) => {
+  // Devolve false se o usuário cancelou (janela "De onde vieram as embalagens?").
+  const handleUpdateOrder = async (updatedOrder: Order): Promise<boolean> => {
     try {
-      const orderRef = doc(db, getCollectionName(), updatedOrder.id);
-      const sanitizedOrder = sanitizeForFirestore(updatedOrder);
-      const { id, ...updateData } = sanitizedOrder;
-      await updateDoc(orderRef, updateData);
+      const snapshot = () => ordersRef.current.map(o => pendingRef.current.get(o.id) ?? o);
+      let current = snapshot();
+      let prev = current.find(o => o.id === updatedOrder.id);
+
+      // Pulou de Pedidos/Emb. Separadas pra Caixa Montada/Enviado/Entregue sem ter tudo pronto
+      // e tem algo na prateleira: pergunta o que saiu de lá antes de mexer em outros pedidos.
+      let shelfPlan: ShelfPlan | undefined;
+      const needs = jumpNeeds(prev, updatedOrder, current, surplusRef.current);
+      if (prev && needs.some(n => n.available > 0)) {
+        const plan = await requestShelfDecision({ prev, incoming: updatedOrder, orders: current, surplus: surplusRef.current, needs });
+        if (!plan) {
+          toast('Mudança de coluna cancelada.');
+          return false;
+        }
+        shelfPlan = plan;
+        current = snapshot();
+        prev = current.find(o => o.id === updatedOrder.id);
+      }
+
+      const { primary, others, notice, surplusAfter } = normalizeOrderUpdate(
+        prev, updatedOrder, current, new Date().toISOString(), { surplus: surplusRef.current, shelfPlan },
+      );
+
+      if (prev) pendingRef.current.set(primary.id, { ...prev, ...primary });
+      others.forEach(o => pendingRef.current.set(o.id, o));
+
+      const collectionName = getCollectionName();
+      const { id, ...updateData } = sanitizeForFirestore(primary);
+      await updateDoc(doc(db, collectionName, id), updateData);
+      // Pedidos afetados por retirada da prateleira: grava só os campos de produção
+      await Promise.all(others.map(o => updateDoc(doc(db, collectionName, o.id), sanitizeForFirestore({
+        status: o.status,
+        products: o.products,
+        statusHistory: o.statusHistory || [],
+        shelfRemovals: o.shelfRemovals || [],
+      }))));
+      if (surplusAfter) await saveSurplus(surplusAfter);
+      if (notice) toast(notice, { duration: 9000 });
+      return true;
     } catch (e) {
       console.error("Failed to update in Firestore", e);
+      return false;
     }
   };
 

@@ -116,7 +116,17 @@ export interface ProductItem {
   weight: string;
   grindType: 'moído' | 'grãos' | 'N/A';
   productionNotes?: string;
+  // Em Pedidos/Emb. Separadas, `checked` é derivado destes contadores (ver lib/production.ts).
+  // Em Emb. Prontas, `checked` = "já colocado na caixa".
   checked: boolean;
+  separatedQty?: number;
+  producedQty?: number;
+  // Embalagens que este item perdeu (retirada da prateleira / ajuste de contagem) e ainda não
+  // foram repostas — o item fica vermelho até completar de novo.
+  shortQty?: number;
+  // Unidades cujo café veio do Estoque (pacotes com zíper guardados da torra) — já têm café,
+  // então não entram no Planejamento de Torra. Sempre ≤ separatedQty + producedQty.
+  stockQty?: number;
   blingSku?: string;
   blingId?: number;
 }
@@ -225,6 +235,10 @@ export interface Order {
   }>;
   isDeleted?: boolean;
   deletedAt?: string;
+  // Data-limite de envio (YYYY-MM-DD) — exibida como "Enviar hoje"/"Enviar amanhã"
+  shipBy?: string | null;
+  // 'dia' = Enviar hoje/amanhã; 'semana' = Esta semana/Próxima semana (shipBy = domingo da semana)
+  shipByMode?: 'dia' | 'semana' | null;
 }
 
 export interface ShippingOption {

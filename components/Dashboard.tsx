@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { DashboardStats, Order, ShippingOption, ProductItem } from '@/lib/types';
-import { Coffee, Package, Users, TrendingUp, Scale, CheckCircle, Calendar, Filter, Truck, AlertTriangle, ChevronRight, Info, ArrowRight, Beaker, Layers, MinusCircle } from 'lucide-react';
+import { Coffee, Package, Users, TrendingUp, Scale, CheckCircle, Calendar, Filter, Truck, AlertTriangle, ChevronRight, Info, ArrowRight, Beaker, Layers, MinusCircle, ClipboardCheck, Archive } from 'lucide-react';
 import { 
   BarChart, 
   Bar, 
@@ -16,11 +16,18 @@ import {
   Pie
 } from 'recharts';
 import { calculateWeightInKg, extractCityState } from '@/lib/parser';
-import { useInventory } from '@/lib/hooks';
+import { useInventory, useShelfSurplus } from '@/lib/hooks';
 import { motion, AnimatePresence } from 'motion/react';
 import ShippingQuote from '@/components/ShippingQuote';
 import BulkCheckModal from '@/components/BulkCheckModal';
 import ProductMappingManager from '@/components/ProductMappingManager';
+import ProductionActionModal, { ProductionAction, BoardItem, SURPLUS_CLIENT_ID } from '@/components/ProductionActionModal';
+import ShelfManagerModal, { ShelfManagerKind } from '@/components/ShelfManagerModal';
+import ShelfMiniCard, { getCoffeeCardStyle, getCoffeeQtyColor } from '@/components/ShelfMiniCard';
+import {
+  isProductionStatus, compareOrderRank, productKey, productDisplayName, orderLabel,
+  getShipPriority, getLineCounts, shelfUnits, OperationResult, ShelfSurplus, surplusDisplay, roastUnits,
+} from '@/lib/production';
 import { X, Loader2, MapPin, Globe, TrendingDown, RotateCcw } from 'lucide-react';
 
 interface DashboardProps {
@@ -49,11 +56,12 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
   const [separationHistory, setSeparationHistory] = useState<any[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isUndoing, setIsUndoing] = useState(false);
-  const [selectedPackagingItem, setSelectedPackagingItem] = useState<{name: string; matchKey: string; qty: number; clientes?: string[]} | null>(null);
-  const [selectedSeparadasItem, setSelectedSeparadasItem] = useState<{name: string; matchKey: string; qty: number; clientes?: string[]} | null>(null);
+  const [productionAction, setProductionAction] = useState<{ action: ProductionAction; matchKey: string } | null>(null);
+  const { surplus, saveSurplus } = useShelfSurplus();
+  // Estoque: pacotes com zíper (café que sobrou da torra), sem pedido — contam como separadas
+  const { surplus: stock, saveSurplus: saveStock } = useShelfSurplus('estoque');
+  const [shelfManager, setShelfManager] = useState<{ kind: ShelfManagerKind; key?: string } | null>(null);
   const [showSeparadasBulkModal, setShowSeparadasBulkModal] = useState(false);
-  const [selectedShelfItem, setSelectedShelfItem] = useState<{name: string; displayName: string; qty: number} | null>(null);
-  const [shelfSubtractQty, setShelfSubtractQty] = useState(1);
   const [selectedOrderForShipping, setSelectedOrderForShipping] = useState<Order | null>(null);
   
   // Global Date Filter
@@ -312,149 +320,113 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
   };
   const roastPlanning = useMemo(() => {
     const needed: Record<string, number> = { 'Catuaí': 0, 'Torra Clara': 0, 'Torra Intensa': 0, 'Bourbon': 0, 'Yellow': 0, 'Gourmet': 0 };
+    // Café dentro dos pacotes do Estoque (sem pedido), em kg por tipo
+    const bagKg: Record<string, number> = { 'Catuaí': 0, 'Torra Clara': 0, 'Torra Intensa': 0, 'Bourbon': 0, 'Yellow': 0, 'Gourmet': 0 };
+    Object.values(stock).forEach(entry => {
+      if (!entry?.qty) return;
+      const ln = (entry.name || '').toLowerCase();
+      const type = mapType(ln);
+      if (!type) return;
+      const kg = ln.includes('drip') ? 0.1 * entry.qty : calculateWeightInKg(entry.weight, entry.qty);
+      bagKg[type] = (bagKg[type] || 0) + kg;
+    });
     const used: Record<string, number> = { 'Catuaí': 0, 'Torra Clara': 0, 'Torra Intensa': 0, 'Bourbon': 0, 'Yellow': 0, 'Gourmet': 0 };
     orders.forEach(order => {
-      const isEmb = order.status === 'embalagens_separadas';
-      const isPed = order.status === 'pedidos';
-      if (!isPed && !isEmb) return;
+      if (order.status !== 'pedidos' && order.status !== 'embalagens_separadas') return;
       order.products.forEach(product => {
         const ln = product.name.toLowerCase();
-        const checked = product.checked === true;
         if (ln.includes('caneca') || ln.includes('filtro') || ln.includes('copo')) return;
+        // Parte já produzida usou café do estoque; a que veio do Estoque (pacotes com zíper) já tem
+        // café; o resto ainda precisa de torra
+        const q = product.quantity || 0;
+        const ru = roastUnits(order, product);
+        const producedShare = q > 0 ? ru.used / q : 0;
+        const neededShare = q > 0 ? ru.needed / q : 0;
         if (ln.includes('amostra')) {
-          const t = (isEmb && checked) ? used : needed;
-          t['Catuaí'] += 0.25 * product.quantity;
-          t['Torra Clara'] += 0.04 * product.quantity;
-          t['Torra Intensa'] += 0.04 * product.quantity;
-          t['Bourbon'] += 0.04 * product.quantity;
-          t['Yellow'] += 0.04 * product.quantity;
-          t['Gourmet'] += 0.04 * product.quantity;
+          const mix: Record<string, number> = { 'Catuaí': 0.25, 'Torra Clara': 0.04, 'Torra Intensa': 0.04, 'Bourbon': 0.04, 'Yellow': 0.04, 'Gourmet': 0.04 };
+          Object.entries(mix).forEach(([type, kgPerUnit]) => {
+            used[type] += kgPerUnit * q * producedShare;
+            needed[type] += kgPerUnit * q * neededShare;
+          });
           return;
         }
         const type = mapType(ln);
         if (!type) return;
-        const weight = ln.includes('drip') ? 0.1 * product.quantity : calculateWeightInKg(product.weight, product.quantity);
+        const weight = ln.includes('drip') ? 0.1 * q : calculateWeightInKg(product.weight, q);
         if (weight === 0) return;
-        if (isEmb && checked) { used[type] = (used[type]||0) + weight; }
-        else if (isPed || (isEmb && !checked)) { needed[type] = (needed[type]||0) + weight; }
+        used[type] = (used[type] || 0) + weight * producedShare;
+        needed[type] = (needed[type] || 0) + weight * neededShare;
       });
     });
     return Object.entries(needed).map(([type, neededKg]) => {
       const lot = getLot(type);
       const rawStock = coffeeStocks[type] || 0;
-      const stockKg = Math.max(0, rawStock - ((used as Record<string, number>)[type]||0));
+      const bagsKg = bagKg[type] || 0;
+      const stockKg = Math.max(0, rawStock - ((used as Record<string, number>)[type]||0)) + bagsKg;
       const greenNeeded = Math.max(0, (neededKg - stockKg) / 0.8);
-      return { type, neededKg, stockKg, greenNeeded, roastOutput: lot.roastOutput, greenInput: lot.greenInput };
+      return { type, neededKg, stockKg, bagsKg, greenNeeded, roastOutput: lot.roastOutput, greenInput: lot.greenInput };
     }).sort((a, b) => b.neededKg - a.neededKg);
-  }, [orders, coffeeStocks]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orders, coffeeStocks, stock]);
 
-  // Normaliza moagem para agrupamento — moagens especiais ficam separadas
-  const normalizeGrindForKey = (grindType: string): string => {
-    const g = (grindType || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
-    if (!g || g === 'n/a') return '';
-    const especiais = ['prensa', 'espresso', 'aeropress', 'chemex', 'coado', 'moka', 'turco'];
-    if (especiais.some(e => g.includes(e))) return grindType.trim();
-    if (g.includes('moido') || g.includes('moida') || g.includes('moidos')) return 'Moido';
-    if (g.includes('grao') || g.includes('graos')) return 'Graos';
-    return grindType.trim();
+  // Base da produção: todos os pedidos ativos até Emb. Prontas, independente do filtro de datas —
+  // a distribuição das embalagens precisa enxergar todos os pedidos em andamento.
+  const productionOrders = useMemo(
+    () => initialOrders.filter(o => !o.archived && !o.isDeleted && isProductionStatus(o.status)),
+    [initialOrders]
+  );
+
+  const buildBoard = (unitsOf: (order: Order, p: ProductItem) => number): BoardItem[] => {
+    const board: Record<string, BoardItem> = {};
+    [...productionOrders].sort(compareOrderRank).forEach(order => {
+      order.products.forEach(p => {
+        const units = unitsOf(order, p);
+        if (units <= 0) return;
+        const key = productKey(p);
+        if (!board[key]) board[key] = { displayName: productDisplayName(p), matchKey: key, qty: 0, clientes: [] };
+        board[key].qty += units;
+        const existing = board[key].clientes.find(c => c.id === order.id);
+        if (existing) existing.qty += units;
+        else board[key].clientes.push({ id: order.id, name: orderLabel(order), qty: units, priority: getShipPriority(order) });
+      });
+    });
+    return Object.values(board).sort((a, b) => b.qty - a.qty);
   };
 
-  const packagingDemand = useMemo(() => {
-    const demand: Record<string, { displayName: string; matchKey: string; qty: number; clientes: string[] }> = {};
-    orders.forEach(order => {
-      if (order.status === 'pedidos') {
-        order.products.forEach(product => {
-          if (!product.checked) {
-            const isPersonalizado = ((product as any).productionNotes || '').toLowerCase().includes('personaliz') || (product.name || '').toLowerCase().includes('personaliz');
-            const grindNorm = normalizeGrindForKey(product.grindType || '');
-            const grindSuffix = grindNorm ? ` (${grindNorm})` : '';
-            const keyBase = (product.name || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') + ' ' + (product.weight || '').trim().toLowerCase();
-            const key = isPersonalizado ? keyBase + grindSuffix + '_pers' : keyBase + grindSuffix.toLowerCase();
-            if (!demand[key]) {
-              const grindOrig = grindNorm ? ` (${grindNorm})` : '';
-              demand[key] = {
-                displayName: `${product.name.trim()} ${(product.weight || '').trim()}${grindOrig}${isPersonalizado ? ' · Personalizado' : ''}`,
-                matchKey: key,
-                qty: 0,
-                clientes: [],
-              };
-            }
-            demand[key].qty += product.quantity;
-            const clientName = (order as any).tradeName || order.clientName || '';
-            if (clientName && !demand[key].clientes.includes(clientName)) {
-              demand[key].clientes.push(clientName);
-            }
-          }
-        });
-      }
-    });
-    return Object.values(demand).sort((a, b) => b.qty - a.qty);
-  }, [orders]);
+  // Falta separar — em qualquer coluna até Emb. Prontas (inclui pedidos desfalcados)
+  const packagingDemand = useMemo(() => buildBoard((o, p) => {
+    const c = getLineCounts(o, p);
+    return (p.quantity || 0) - c.sep - c.prod;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [productionOrders]);
 
-  const packagingDemandSeparadas = useMemo(() => {
-    const demand: Record<string, { displayName: string; matchKey: string; qty: number; clientes: string[] }> = {};
+  // Separadas aguardando produção — inclusive de pedidos que ainda estão em Pedidos
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const packagingDemandSeparadas = useMemo(() => buildBoard((o, p) => getLineCounts(o, p).sep), [productionOrders]);
 
-    const addToDemand = (product: typeof orders[0]['products'][0], order: typeof orders[0]) => {
-      const isPersonalizado = ((product as any).productionNotes || '').toLowerCase().includes('personaliz') || (product.name || '').toLowerCase().includes('personaliz');
-      const grindNorm = normalizeGrindForKey(product.grindType || '');
-      const grindSuffix = grindNorm ? ` (${grindNorm})` : '';
-      const keyBase = (product.name || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '') + ' ' + (product.weight || '').trim().toLowerCase();
-      const key = isPersonalizado ? keyBase + grindSuffix + '_pers' : keyBase + grindSuffix.toLowerCase();
-      if (!demand[key]) {
-        const grindOrig = grindNorm ? ` (${grindNorm})` : '';
-        demand[key] = {
-          displayName: `${product.name.trim()} ${(product.weight || '').trim()}${grindOrig}${isPersonalizado ? ' · Personalizado' : ''}`,
-          matchKey: key,
-          qty: 0,
-          clientes: [],
-        };
-      }
-      demand[key].qty += product.quantity;
-      const clientName = (order as any).tradeName || order.clientName || '';
-      if (clientName && !demand[key].clientes.includes(clientName)) {
-        demand[key].clientes.push(clientName);
-      }
-    };
-
-    orders.forEach(order => {
-      if (order.status === 'pedidos') {
-        // Produtos já marcados em Pedidos = separação confirmada, pedido ainda não avançou
-        order.products.forEach(product => { if (product.checked) addToDemand(product, order); });
-      } else if (order.status === 'embalagens_separadas') {
-        // Produtos ainda não marcados em Emb. Separadas = aguardando embalar
-        order.products.forEach(product => { if (!product.checked) addToDemand(product, order); });
-      }
-    });
-
-    return Object.values(demand).sort((a, b) => b.qty - a.qty);
-  }, [orders]);
-
+  // Prontas na prateleira — esteja o pedido em qualquer coluna até Emb. Prontas — mais a sobra
+  // (embalagens prontas sem pedido, que o próximo pedido pega automaticamente)
   const onShelf = useMemo(() => {
-    const shelf: Record<string, { displayName: string; qty: number }> = {};
-
-    const addToShelf = (p: typeof orders[0]['products'][0]) => {
-      const isPersonalizado = (p.productionNotes || '').toLowerCase().includes('personaliz') || (p.name || '').toLowerCase().includes('personaliz');
-      const nameHasPers = (p.name || '').toLowerCase().includes('personaliz');
-      const grind = p.grindType !== 'N/A' ? ` (${p.grindType})` : '';
-      // _pers separa produtos personalizados de regulares com mesmo nome/peso/moagem
-      const key = `${p.name} ${p.weight}${grind}${isPersonalizado && !nameHasPers ? '_pers' : ''}`;
-      const displayName = `${p.name} ${p.weight}${grind}${isPersonalizado && !nameHasPers ? ' · Personalizado' : ''}`;
-      if (!shelf[key]) shelf[key] = { displayName, qty: 0 };
-      shelf[key].qty += p.quantity;
-    };
-
-    orders.forEach(order => {
-      if (order.status === 'embalagens_prontas') {
-        order.products.forEach(p => { if (!p.checked) addToShelf(p); });
-      } else if (order.status === 'embalagens_separadas') {
-        order.products.forEach(p => { if (p.checked) addToShelf(p); });
+    const board = buildBoard(shelfUnits);
+    for (const [key, entry] of Object.entries(surplus)) {
+      if (!entry?.qty) continue;
+      let item = board.find(i => i.matchKey === key);
+      if (!item) {
+        item = { displayName: surplusDisplay(entry), matchKey: key, qty: 0, clientes: [] };
+        board.push(item);
       }
-    });
+      item.qty += entry.qty;
+      item.clientes.push({ id: SURPLUS_CLIENT_ID, name: 'Sobra (sem pedido)', qty: entry.qty, priority: null });
+    }
+    return board.sort((a, b) => b.qty - a.qty);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productionOrders, surplus]);
 
-    return Object.entries(shelf)
-      .map(([name, { displayName, qty }]) => ({ name, displayName, qty }))
-      .sort((a, b) => b.qty - a.qty);
-  }, [orders]);
+  // Estoque (pacotes com zíper, sem pedido)
+  const stockBoard = useMemo<BoardItem[]>(() => Object.entries(stock)
+    .filter(([, e]) => e?.qty > 0)
+    .map(([key, e]) => ({ displayName: surplusDisplay(e), matchKey: key, qty: e.qty, clientes: [] }))
+    .sort((a, b) => b.qty - a.qty), [stock]);
 
   const productionFunnel = useMemo(() => {
     const counts = {
@@ -619,30 +591,8 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
     }
   };
 
-  const getCoffeeCardStyle = (name: string) => {
-    const n = name.toLowerCase();
-    if (n.includes('drip')) return 'bg-green-50 dark:bg-green-900/10 border-green-200 dark:border-green-900/30';
-    if (n.includes('catuai') || n.includes('catuaí')) return 'bg-rose-100 dark:bg-rose-900/20 border-rose-300 dark:border-rose-900/40';
-    if (n.includes('bourbom') || n.includes('bourbon')) return 'bg-yellow-100 dark:bg-yellow-900/20 border-yellow-300 dark:border-yellow-900/40';
-    if (n.includes('gourmet')) return 'bg-stone-200 dark:bg-stone-900/30 border-stone-300 dark:border-stone-700';
-    if (n.includes('clara')) return 'bg-fuchsia-50 dark:bg-fuchsia-900/10 border-fuchsia-300 dark:border-fuchsia-900/40';
-    if (n.includes('intensa')) return 'bg-slate-100 dark:bg-slate-800/50 border-slate-300 dark:border-slate-700';
-    if (n.includes('yellow')) return 'bg-blue-50 dark:bg-blue-900/10 border-blue-200 dark:border-blue-900/30';
-    return 'bg-slate-50 dark:bg-slate-800/50 border-slate-100 dark:border-slate-700';
-  };
-  const getCoffeeQtyColor = (name: string) => {
-    const n = name.toLowerCase();
-    if (n.includes('drip')) return 'text-green-600 dark:text-green-400';
-    if (n.includes('catuai') || n.includes('catuaí')) return 'text-rose-700 dark:text-rose-400';
-    if (n.includes('bourbom') || n.includes('bourbon')) return 'text-yellow-600 dark:text-yellow-500';
-    if (n.includes('gourmet')) return 'text-stone-600 dark:text-stone-400';
-    if (n.includes('clara')) return 'text-fuchsia-600 dark:text-fuchsia-400';
-    if (n.includes('intensa')) return 'text-slate-500 dark:text-slate-400';
-    if (n.includes('yellow')) return 'text-blue-500 dark:text-blue-400';
-    return 'text-slate-700 dark:text-white';
-  };
   // Salvar snapshot no historico antes de separar
-  const saveToHistory = useCallback(async (tipo: string, descricao: string, affectedOrders: any[]) => {
+  const saveToHistory = useCallback(async (tipo: string, descricao: string, affectedOrders: any[], before?: { surplus?: ShelfSurplus; stock?: ShelfSurplus }) => {
     const snapshot = affectedOrders.map(o => ({
       id: o.id,
       status: o.status,
@@ -653,7 +603,7 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
       await fetch('/api/separation-history', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tipo, descricao, snapshot }),
+        body: JSON.stringify({ tipo, descricao, snapshot, ...(before || {}) }),
       });
     } catch (e) {
       console.warn('[history] Erro ao salvar:', e);
@@ -688,6 +638,9 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
           ]
         } as any);
       }
+      // Operação que mexeu na sobra da prateleira: volta a sobra como estava
+      if (entry.surplus) await saveSurplus(entry.surplus);
+      if (entry.stock) await saveStock(entry.stock);
       // Remover entrada do historico apos desfazer
       await fetch('/api/separation-history', {
         method: 'DELETE',
@@ -700,7 +653,34 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
     } finally {
       setIsUndoing(false);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onUpdateOrder]);
+
+  const handleProductionConfirm = useCallback(async (result: OperationResult, description: string, surplusAfter?: ShelfSurplus) => {
+    if (!onUpdateOrder || (result.updates.length === 0 && !surplusAfter)) return;
+    const tipo = productionAction?.action === 'produzir' ? 'minicard_sep'
+      : productionAction?.action === 'retirar' ? 'prateleira'
+      : 'minicard';
+    await saveToHistory(tipo, description, result.originals, surplusAfter ? { surplus } : undefined);
+    for (const updated of result.updates) {
+      await onUpdateOrder(updated);
+    }
+    if (surplusAfter) await saveSurplus(surplusAfter);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onUpdateOrder, productionAction, saveToHistory, surplus]);
+
+  // Gestão da prateleira / do Estoque: grava pedidos afetados + sobra/Estoque (com "Retornar")
+  const handleManagerConfirm = useCallback(async (kind: ShelfManagerKind, result: OperationResult, description: string, freeAfter?: ShelfSurplus) => {
+    if (!onUpdateOrder || (result.updates.length === 0 && !freeAfter)) return;
+    const isShelf = kind === 'prateleira';
+    await saveToHistory(isShelf ? 'gestao_prateleira' : 'gestao_estoque', description, result.originals,
+      freeAfter ? (isShelf ? { surplus } : { stock }) : undefined);
+    for (const updated of result.updates) {
+      await onUpdateOrder(updated);
+    }
+    if (freeAfter) await (isShelf ? saveSurplus(freeAfter) : saveStock(freeAfter));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onUpdateOrder, saveToHistory, surplus, stock]);
 
   return (
     <div className="space-y-10 pb-10">
@@ -924,7 +904,7 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
                   <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5">
                     <div className={`h-1.5 rounded-full transition-all ${ok ? 'bg-emerald-500' : 'bg-amber-500'}`} style={{ width: `${pct}%` }} />
                   </div>
-                  <div className="grid grid-cols-2 gap-2 text-center">
+                  <div className="grid grid-cols-3 gap-2 text-center">
                     <div className="bg-slate-50 dark:bg-slate-800/50 rounded-xl p-2">
                       <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Necessário</p>
                       <p className="text-base font-black text-slate-800 dark:text-white">{item.neededKg.toFixed(1)}<span className="text-[10px] font-bold text-slate-400 ml-0.5">kg</span></p>
@@ -933,6 +913,10 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
                       <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Estoque</p>
                       <input type="number" step="0.1" min="0" value={rawStock ? Math.round(rawStock * 100) / 100 : ''} onChange={(e) => updateStock(item.type, Math.round((parseFloat(e.target.value) || 0) * 100) / 100)} placeholder="0.0" className="w-full bg-transparent text-base font-black text-center text-primary focus:outline-none border-none p-0" />
                       <p className="text-[9px] text-slate-400 -mt-0.5">kg</p>
+                    </div>
+                    <div className="bg-sky-50 dark:bg-sky-900/20 rounded-xl p-2" title="Café dentro dos pacotes com zíper do Estoque (sem pedido) — já somado no planejamento">
+                      <p className="text-[9px] font-black text-sky-600 dark:text-sky-400 uppercase tracking-widest">Em pacotes</p>
+                      <p className="text-base font-black text-sky-700 dark:text-sky-300">{item.bagsKg.toFixed(1)}<span className="text-[10px] font-bold text-sky-500 ml-0.5">kg</span></p>
                     </div>
                   </div>
                   {item.greenNeeded > 0 ? (
@@ -1013,7 +997,7 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
                   return (
                     <button
                       key={item.displayName}
-                      onClick={() => setSelectedPackagingItem({ name: item.displayName, matchKey: item.matchKey, qty: item.qty, clientes: item.clientes })}
+                      onClick={() => setProductionAction({ action: 'separar', matchKey: item.matchKey })}
                       className={`flex flex-col items-center justify-center px-1 py-2 rounded-xl border text-center min-h-[80px] transition-all hover:scale-105 hover:shadow-md active:scale-95 cursor-pointer ${getCoffeeCardStyle(coffeeName || cleanName)}`}
                     >
                       <span className={`text-lg font-black leading-none ${getCoffeeQtyColor(coffeeName || cleanName)}`}>{item.qty}</span>
@@ -1067,7 +1051,7 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
                   return (
                     <button
                       key={item.displayName}
-                      onClick={() => setSelectedSeparadasItem({ name: item.displayName, matchKey: item.matchKey, qty: item.qty, clientes: item.clientes })}
+                      onClick={() => setProductionAction({ action: 'produzir', matchKey: item.matchKey })}
                       className={`flex flex-col items-center justify-center px-1 py-2 rounded-xl border text-center min-h-[80px] transition-all hover:scale-105 hover:shadow-md active:scale-95 cursor-pointer ${getCoffeeCardStyle(coffeeName || cleanName)}`}
                     >
                       <span className={`text-lg font-black leading-none ${getCoffeeQtyColor(coffeeName || cleanName)}`}>{item.qty}</span>
@@ -1087,114 +1071,6 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
             </div>
           </div>
         </div>
-
-        {/* Modal Confirmação Minicard Embalagem */}
-        {selectedPackagingItem && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden"
-            >
-              <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50">
-                <div className="flex items-center gap-3">
-                  <div className="size-10 rounded-2xl bg-primary/10 flex items-center justify-center">
-                    <Layers className="size-5 text-primary" />
-                  </div>
-                  <div>
-                    <h2 className="text-lg font-black text-slate-900 dark:text-white">Confirmar separação</h2>
-                    <p className="text-xs text-slate-500 font-bold uppercase tracking-widest">Demanda de Embalagens</p>
-                  </div>
-                </div>
-              </div>
-              <div className="p-6">
-                <p className="text-sm text-slate-700 dark:text-slate-300 font-medium mb-1">
-                  Marcar como separadas:
-                </p>
-                <p className="text-base font-black text-slate-900 dark:text-white mb-6">
-                  {selectedPackagingItem.qty}× {selectedPackagingItem.name}
-                {selectedPackagingItem.clientes && selectedPackagingItem.clientes.length > 0 && (
-                  <div className="mb-4 p-2.5 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-700">
-                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Pedidos de</p>
-                    <div className="flex flex-wrap gap-1">
-                      {selectedPackagingItem.clientes.map((cliente, i) => (
-                        <span key={i} className="text-[10px] font-bold bg-white dark:bg-slate-700 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-600">
-                          {cliente}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                </p>
-                <div className="flex gap-3">
-                  <button
-                    onClick={() => setSelectedPackagingItem(null)}
-                    className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const item = selectedPackagingItem;
-                      const pedidos = orders.filter(o => o.status === 'pedidos');
-                      // Salvar snapshot antes de modificar
-                      const keyToMatch = item.matchKey;
-                      const affected = pedidos.filter(order => order.products.some(p => {
-                        const isPersProd = ((p as any).productionNotes || '').toLowerCase().includes('personaliz') || (p.name || '').toLowerCase().includes('personaliz');
-                        const grindNorm2 = normalizeGrindForKey(p.grindType || '');
-                        const grind2 = grindNorm2 ? ` (${grindNorm2})` : '';
-                        const keyBase2 = (p.name || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '') + ' ' + (p.weight || '').trim().toLowerCase();
-                        const productKey = isPersProd ? keyBase2 + grind2 + '_pers' : keyBase2 + grind2.toLowerCase();
-                        return productKey === keyToMatch && !p.checked;
-                      }));
-                      if (affected.length > 0) {
-                        await saveToHistory('minicard', `Separou: ${item.qty}x ${item.name}`, affected);
-                      }
-                      pedidos.forEach(order => {
-                        let hasChange = false;
-                        const updatedProducts = order.products.map(p => {
-                          const isPersProd = ((p as any).productionNotes || '').toLowerCase().includes('personaliz') || (p.name || '').toLowerCase().includes('personaliz');
-                          const grindNorm2 = normalizeGrindForKey(p.grindType || '');
-                          const grind2 = grindNorm2 ? ` (${grindNorm2})` : '';
-                          const keyBase2 = (p.name || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '') + ' ' + (p.weight || '').trim().toLowerCase();
-                          const productKey = isPersProd ? keyBase2 + grind2 + '_pers' : keyBase2 + grind2.toLowerCase();
-                          if (productKey === keyToMatch && !p.checked) {
-                            hasChange = true;
-                            return { ...p, checked: true };
-                          }
-                          return p;
-                        });
-                        if (hasChange) {
-                          // Verificar se todos os produtos ficaram marcados
-                          const allChecked = updatedProducts.every(p => p.checked);
-                          if (allChecked) {
-                            // Avança para embalagens_separadas e desmarca tudo
-                            onUpdateOrder!({
-                              ...order,
-                              status: 'embalagens_separadas',
-                              products: updatedProducts.map(p => ({ ...p, checked: false })),
-                              statusHistory: [
-                                ...(order.statusHistory || []),
-                                { status: 'embalagens_separadas', timestamp: new Date().toISOString() }
-                              ]
-                            });
-                          } else {
-                            // Nem todos marcados — só atualiza os produtos
-                            onUpdateOrder!({ ...order, products: updatedProducts });
-                          }
-                        }
-                      });
-                      setSelectedPackagingItem(null);
-                    }}
-                    className="flex-1 py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-white text-sm font-black transition-colors"
-                  >
-                    Confirmar
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
 
         {/* Modal Histórico de Separações */}
         {showHistoryModal && (
@@ -1268,110 +1144,6 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
           />
         )}
 
-        {/* Modal Confirmação Minicard — Embalagens Separadas */}
-        {selectedSeparadasItem && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden"
-            >
-              <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50">
-                <div className="flex items-center gap-3">
-                  <div className="size-10 rounded-2xl bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center">
-                    <Package className="size-5 text-orange-500" />
-                  </div>
-                  <div>
-                    <h2 className="text-lg font-black text-slate-900 dark:text-white">Confirmar produção</h2>
-                    <p className="text-xs text-slate-500 font-bold uppercase tracking-widest">Embalagens Separadas</p>
-                  </div>
-                </div>
-              </div>
-              <div className="p-6">
-                <p className="text-sm text-slate-700 dark:text-slate-300 font-medium mb-1">
-                  Marcar como embaladas e prontas:
-                </p>
-                <p className="text-base font-black text-slate-900 dark:text-white mb-6">
-                  {selectedSeparadasItem.qty}× {selectedSeparadasItem.name}
-                {selectedSeparadasItem.clientes && selectedSeparadasItem.clientes.length > 0 && (
-                  <div className="mb-4 p-2.5 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-700">
-                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1.5">Pedidos de</p>
-                    <div className="flex flex-wrap gap-1">
-                      {selectedSeparadasItem.clientes.map((cliente, i) => (
-                        <span key={i} className="text-[10px] font-bold bg-white dark:bg-slate-700 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-600">
-                          {cliente}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                </p>
-                <div className="flex gap-3">
-                  <button
-                    onClick={() => setSelectedSeparadasItem(null)}
-                    className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    onClick={async () => {
-                      const item = selectedSeparadasItem;
-                      const separadas = orders.filter(o => o.status === 'embalagens_separadas');
-                      const keyToMatch = item.matchKey;
-                      const affected = separadas.filter(order => order.products.some(p => {
-                        const isPersProd = ((p as any).productionNotes || '').toLowerCase().includes('personaliz') || (p.name || '').toLowerCase().includes('personaliz');
-                        const grindNorm2 = normalizeGrindForKey(p.grindType || '');
-                        const grind2 = grindNorm2 ? ` (${grindNorm2})` : '';
-                        const keyBase2 = (p.name || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '') + ' ' + (p.weight || '').trim().toLowerCase();
-                        const productKey2 = isPersProd ? keyBase2 + grind2 + '_pers' : keyBase2 + grind2.toLowerCase();
-                        return productKey2 === keyToMatch && !p.checked;
-                      }));
-                      if (affected.length > 0) {
-                        await saveToHistory('minicard_sep', `Embalou: ${item.qty}x ${item.name}`, affected);
-                      }
-                      separadas.forEach(order => {
-                        let hasChange = false;
-                        const updatedProducts = order.products.map(p => {
-                          const isPersProd = ((p as any).productionNotes || '').toLowerCase().includes('personaliz') || (p.name || '').toLowerCase().includes('personaliz');
-                          const grindNorm2 = normalizeGrindForKey(p.grindType || '');
-                          const grind2 = grindNorm2 ? ` (${grindNorm2})` : '';
-                          const keyBase2 = (p.name || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '') + ' ' + (p.weight || '').trim().toLowerCase();
-                          const productKey = isPersProd ? keyBase2 + grind2 + '_pers' : keyBase2 + grind2.toLowerCase();
-                          if (productKey === keyToMatch && !p.checked) {
-                            hasChange = true;
-                            return { ...p, checked: true };
-                          }
-                          return p;
-                        });
-                        if (hasChange) {
-                          const allChecked = updatedProducts.every(p => p.checked);
-                          if (allChecked) {
-                            onUpdateOrder!({
-                              ...order,
-                              status: 'embalagens_prontas',
-                              products: updatedProducts.map(p => ({ ...p, checked: false })),
-                              statusHistory: [
-                                ...(order.statusHistory || []),
-                                { status: 'embalagens_prontas', timestamp: new Date().toISOString() }
-                              ]
-                            });
-                          } else {
-                            onUpdateOrder!({ ...order, products: updatedProducts });
-                          }
-                        }
-                      });
-                      setSelectedSeparadasItem(null);
-                    }}
-                    className="flex-1 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-black transition-colors"
-                  >
-                    Confirmar
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-
         {/* Modal Produzir Embalagens em Lote */}
         {showSeparadasBulkModal && (
           <BulkCheckModal
@@ -1394,6 +1166,15 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
             <h3 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-tight">Na Prateleira</h3>
             <p className="text-[8px] text-slate-500 font-bold uppercase tracking-widest">Prontos aguardando caixa (Emb. Prontas)</p>
           </div>
+          {onUpdateOrder && (
+            <button
+              onClick={() => setShelfManager({ kind: 'prateleira' })}
+              className="ml-auto flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 text-[10px] font-black text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 uppercase tracking-wide"
+              title="Colocar ou retirar embalagens prontas da prateleira, de qualquer produto"
+            >
+              <ClipboardCheck className="size-3.5" /> Gestão da prateleira
+            </button>
+          )}
         </div>
         {/* max-h limita a 3 fileiras: 3×80px minicards + 2×6px gaps + 24px padding = 276px */}
         <div className="p-3 overflow-y-auto custom-scrollbar" style={{ maxHeight: '276px' }}>
@@ -1408,8 +1189,8 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
               const coffeeName = cleanName.replace(weight, '').trim();
               return (
                 <button
-                  key={item.name}
-                  onClick={() => { setSelectedShelfItem({ name: item.name, displayName: item.displayName, qty: item.qty }); setShelfSubtractQty(1); }}
+                  key={item.matchKey}
+                  onClick={() => setProductionAction({ action: 'retirar', matchKey: item.matchKey })}
                   className={`flex flex-col items-center justify-center px-1 py-2 rounded-xl border text-center min-h-[80px] transition-all hover:scale-105 hover:shadow-md active:scale-95 cursor-pointer relative group/shelf ${getCoffeeCardStyle(coffeeName || cleanName)}`}
                   title="Clique para retirar pacotes da prateleira"
                 >
@@ -1432,154 +1213,82 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder 
         </div>
       </div>
 
-      {/* Modal — Retirada da Prateleira */}
-      {selectedShelfItem && (() => {
-        const keyName = selectedShelfItem.name;
-        // Constrói a mesma chave que onShelf usa (com sufixo _pers se necessário)
-        const buildKey = (p: typeof orders[0]['products'][0]) => {
-          const isPersProd = (p.productionNotes || '').toLowerCase().includes('personaliz') || (p.name || '').toLowerCase().includes('personaliz');
-          const nameHasPers = (p.name || '').toLowerCase().includes('personaliz');
-          const g = p.grindType !== 'N/A' ? ` (${p.grindType})` : '';
-          return `${p.name} ${p.weight}${g}${isPersProd && !nameHasPers ? '_pers' : ''}`;
-        };
-        const shelfSources = orders.filter(order => {
-          if (order.status === 'embalagens_prontas') {
-            return order.products.some(p => !p.checked && buildKey(p) === keyName);
-          }
-          if (order.status === 'embalagens_separadas') {
-            return order.products.some(p => p.checked && buildKey(p) === keyName);
-          }
-          return false;
-        });
-        const maxQty = Math.min(selectedShelfItem.qty, shelfSources.reduce((acc, o) => {
-          const mp = o.products.find(p => {
-            if (o.status === 'embalagens_prontas') return !p.checked && buildKey(p) === keyName;
-            if (o.status === 'embalagens_separadas') return p.checked && buildKey(p) === keyName;
-            return false;
-          });
-          return acc + (mp?.quantity || 0);
-        }, 0));
-        return (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden"
-            >
-              <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50">
-                <div className="flex items-center gap-3">
-                  <div className="size-10 rounded-2xl bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
-                    <MinusCircle className="size-5 text-red-500" />
-                  </div>
-                  <div>
-                    <h2 className="text-lg font-black text-slate-900 dark:text-white">Retirar da Prateleira</h2>
-                    <p className="text-xs text-slate-500 font-bold uppercase tracking-widest">Pedido urgente / venda direta</p>
-                  </div>
-                </div>
-              </div>
-              <div className="p-6 space-y-5">
-                <div className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700">
-                  <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-0.5">Produto</p>
-                  <p className="text-sm font-black text-slate-900 dark:text-white">{selectedShelfItem.displayName}</p>
-                  <p className="text-[10px] text-slate-400 font-bold mt-0.5">{selectedShelfItem.qty} un. disponíveis na prateleira</p>
-                </div>
-
-                <div>
-                  <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-2">
-                    Quantos pacotes retirar?
-                  </label>
-                  <div className="flex items-center gap-3">
-                    <button
-                      onClick={() => setShelfSubtractQty(q => Math.max(1, q - 1))}
-                      className="size-9 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 font-black text-lg transition-all"
-                    >−</button>
-                    <input
-                      type="number"
-                      min={1}
-                      max={maxQty}
-                      value={shelfSubtractQty}
-                      onChange={e => setShelfSubtractQty(Math.max(1, Math.min(maxQty, parseInt(e.target.value) || 1)))}
-                      className="flex-1 text-center text-2xl font-black bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl py-2 outline-none focus:border-primary transition-all"
-                    />
-                    <button
-                      onClick={() => setShelfSubtractQty(q => Math.min(maxQty, q + 1))}
-                      className="size-9 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 font-black text-lg transition-all"
-                    >+</button>
-                  </div>
-                </div>
-
-                <div className="p-3 bg-amber-50 dark:bg-amber-900/20 rounded-2xl border border-amber-100 dark:border-amber-800/50">
-                  <p className="text-[10px] font-black text-amber-700 dark:text-amber-400 uppercase tracking-widest mb-1">
-                    {shelfSources.length} pedido{shelfSources.length !== 1 ? 's' : ''} afetado{shelfSources.length !== 1 ? 's' : ''}
-                  </p>
-                  <p className="text-[10px] text-amber-600 dark:text-amber-500">
-                    Os pedidos com este produto voltam para <strong>Pedidos</strong> para reposição. Outros produtos do pedido permanecem marcados.
-                  </p>
-                  {shelfSources.length > 0 && (
-                    <div className="flex flex-wrap gap-1 mt-2">
-                      {shelfSources.slice(0, 4).map((o, i) => (
-                        <span key={i} className="text-[9px] font-bold bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 px-2 py-0.5 rounded-lg border border-amber-200 dark:border-amber-800">
-                          {(o as any).tradeName || o.clientName}
-                        </span>
-                      ))}
-                      {shelfSources.length > 4 && (
-                        <span className="text-[9px] font-bold text-amber-500">+{shelfSources.length - 4}</span>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex gap-3 pt-1">
-                  <button
-                    onClick={() => setSelectedShelfItem(null)}
-                    className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    onClick={() => {
-                      let remaining = shelfSubtractQty;
-                      const now = new Date().toISOString();
-                      for (const order of shelfSources) {
-                        if (remaining <= 0) break;
-                        const matchingProduct = order.products.find(p => {
-                          const k = buildKey(p);
-                          if (order.status === 'embalagens_prontas') return !p.checked && k === keyName;
-                          if (order.status === 'embalagens_separadas') return p.checked && k === keyName;
-                          return false;
-                        });
-                        if (!matchingProduct) continue;
-                        const taken = Math.min(remaining, matchingProduct.quantity);
-                        remaining -= taken;
-                        const updatedProducts = order.products.map(p =>
-                          p.id === matchingProduct.id ? { ...p, checked: false } : p
-                        );
-                        onUpdateOrder!({
-                          ...order,
-                          status: 'pedidos',
-                          products: updatedProducts,
-                          shelfRemovals: [
-                            ...(order.shelfRemovals || []),
-                            { productName: matchingProduct.name, weight: matchingProduct.weight, grindType: matchingProduct.grindType, qty: taken, timestamp: now }
-                          ],
-                          statusHistory: [
-                            ...(order.statusHistory || []),
-                            { status: 'pedidos', action: 'Retirada da prateleira', details: `${taken}× ${matchingProduct.name} ${matchingProduct.weight}${matchingProduct.grindType !== 'N/A' ? ` (${matchingProduct.grindType})` : ''} retirado(s) para pedido urgente`, timestamp: now }
-                          ]
-                        });
-                      }
-                      setSelectedShelfItem(null);
-                    }}
-                    className="flex-1 py-2.5 rounded-xl bg-red-500 hover:bg-red-600 text-white text-sm font-black transition-colors"
-                  >
-                    Confirmar retirada
-                  </button>
-                </div>
-              </div>
-            </motion.div>
+      {/* Estoque — pacotes com zíper (café que sobrou da torra), sem pedido; contam como separadas */}
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="p-3 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2 bg-slate-50/50 dark:bg-slate-800/50">
+          <div className="bg-sky-100 dark:bg-sky-900/30 p-1.5 rounded-xl">
+            <Archive className="size-4 text-sky-600 dark:text-sky-400" />
           </div>
+          <div>
+            <h3 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-tight">Estoque</h3>
+            <p className="text-[8px] text-slate-500 font-bold uppercase tracking-widest">Pacotes com zíper sem pedido · pedido novo pega como separada</p>
+          </div>
+          {onUpdateOrder && (
+            <button
+              onClick={() => setShelfManager({ kind: 'estoque' })}
+              className="ml-auto flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800 text-[10px] font-black text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-900/20 uppercase tracking-wide"
+              title="Colocar ou retirar pacotes do Estoque, de qualquer produto"
+            >
+              <ClipboardCheck className="size-3.5" /> Gestão do Estoque
+            </button>
+          )}
+        </div>
+        <div className="p-3 overflow-y-auto custom-scrollbar" style={{ maxHeight: '276px' }}>
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-1.5">
+            {stockBoard.map(item => (
+              <ShelfMiniCard
+                key={item.matchKey}
+                displayName={item.displayName}
+                qty={item.qty}
+                grindClass="text-sky-600"
+                title="Clique para colocar ou retirar pacotes do Estoque"
+                onClick={() => onUpdateOrder && setShelfManager({ kind: 'estoque', key: item.matchKey })}
+              />
+            ))}
+            {stockBoard.length === 0 && (
+              <div className="col-span-full py-6 text-center text-slate-400">
+                <Archive className="size-7 mx-auto mb-1.5 opacity-30" />
+                <p className="text-xs font-bold">Nenhum pacote no Estoque</p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Confirmar separação / produção / retirada da prateleira (lib/production.ts) */}
+      {productionAction && onUpdateOrder && (() => {
+        const board = productionAction.action === 'separar' ? packagingDemand
+          : productionAction.action === 'produzir' ? packagingDemandSeparadas
+          : onShelf;
+        const item = board.find(i => i.matchKey === productionAction.matchKey);
+        if (!item) return null;
+        return (
+          <ProductionActionModal
+            key={`${productionAction.action}-${productionAction.matchKey}`}
+            action={productionAction.action}
+            item={item}
+            orders={productionOrders}
+            surplus={surplus}
+            onClose={() => setProductionAction(null)}
+            onManage={(matchKey) => { setProductionAction(null); setShelfManager({ kind: 'prateleira', key: matchKey }); }}
+            onConfirm={handleProductionConfirm}
+          />
         );
       })()}
+
+      {/* Gestão da prateleira / do Estoque */}
+      {shelfManager && onUpdateOrder && (
+        <ShelfManagerModal
+          key={shelfManager.kind}
+          kind={shelfManager.kind}
+          board={shelfManager.kind === 'prateleira' ? onShelf : stockBoard}
+          orders={productionOrders}
+          free={shelfManager.kind === 'prateleira' ? surplus : stock}
+          initialKey={shelfManager.key}
+          onClose={() => setShelfManager(null)}
+          onConfirm={(result, description, freeAfter) => handleManagerConfirm(shelfManager.kind, result, description, freeAfter)}
+        />
+      )}
 
       {/* SECTION: MONITORAMENTO (O que está sendo feito) */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
