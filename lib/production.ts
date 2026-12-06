@@ -333,28 +333,62 @@ export interface OperationResult {
 
 // ─── Dashboard: confirmar separação de N unidades ────────────────────────────────
 
-export function allocateSeparation(allOrders: Order[], key: string, qty: number, now: string): OperationResult {
+export interface SeparationResult extends OperationResult {
+  fromSurplus: number; // prontas da sobra da prateleira que foram para os pedidos
+  fromStock: number;   // pacotes do Estoque que foram para os pedidos (contam como separados)
+}
+
+// Separação com escolha do usuário: primeiro a sobra da prateleira (prontas), depois o Estoque
+// (pacotes com zíper = separados), por fim as embalagens separadas agora. Tudo por prioridade.
+// Nada disso acontece sozinho — quem decide usar a sobra/o Estoque é o usuário, na janela.
+export function allocateSeparation(
+  allOrders: Order[], key: string, qty: number, now: string,
+  free: { surplus?: number; stock?: number; display?: string } = {},
+): SeparationResult {
   const work = createWork(allOrders, now);
+  const display = free.display || key;
+  const given = new Map<string, number>();
+  const addGiven = (list: Allocation[]) => list.forEach(a => given.set(a.orderId, (given.get(a.orderId) || 0) + a.qty));
+  let fromSurplus = 0;
+  let fromStock = 0;
+  if (toInt(free.surplus) > 0) {
+    const r = distributeReady(work, key, toInt(free.surplus), 'Usou a sobra da prateleira',
+      n => `${n}× ${display} prontos sem pedido`, false);
+    fromSurplus = toInt(free.surplus) - r.left;
+    addGiven(r.allocations);
+  }
+  if (toInt(free.stock) > 0) {
+    const r = distributeStock(work, key, toInt(free.stock), 'Usou o Estoque',
+      n => `${n}× ${display} (pacotes com zíper — contam como separadas)`);
+    fromStock = toInt(free.stock) - r.left;
+    addGiven(r.allocations);
+  }
   let left = toInt(qty);
-  const allocations: Allocation[] = [];
   for (const o of ranked(work)) {
     if (left <= 0) break;
-    let given = 0;
+    let g = 0;
     o.products = o.products.map(p => {
       if (left <= 0 || productKey(p) !== key) return p;
       const missing = lineMissing(p);
       if (missing <= 0) return p;
       const t = Math.min(missing, left);
       left -= t;
-      given += t;
+      g += t;
       return { ...p, separatedQty: p.separatedQty! + t };
     });
-    if (given > 0) {
+    if (g > 0) {
       work.changed.add(o.id);
-      allocations.push({ orderId: o.id, name: orderLabel(o), qty: given });
+      addGiven([{ orderId: o.id, name: orderLabel(o), qty: g }]);
     }
   }
-  return { updates: finalize(work, true), originals: [...work.changed].map(id => work.original.get(id)!), allocations };
+  const allocations: Allocation[] = [...given].map(([id, n]) => ({ orderId: id, name: orderLabel(work.orders.get(id)!), qty: n }));
+  return {
+    updates: finalize(work, true),
+    originals: [...work.changed].map(id => work.original.get(id)!),
+    allocations,
+    fromSurplus,
+    fromStock,
+  };
 }
 
 // ─── Dashboard: confirmar produção de N unidades separadas ───────────────────────
@@ -549,7 +583,8 @@ export function withdrawFromShelf(allOrders: Order[], key: string, qty: number, 
 // Vão primeiro pra parte que ninguém separou ainda (sem trocar nada de cliente), por
 // prioridade; o que sobrar substitui embalagens só separadas (elas ficam livres).
 
-function distributeReady(work: Work, key: string, qty: number, action: string, detail: (n: number) => string) {
+// fillSeparated=false: só preenche o que falta (não troca embalagens já separadas por prontas).
+function distributeReady(work: Work, key: string, qty: number, action: string, detail: (n: number) => string, fillSeparated = true) {
   let left = toInt(qty);
   const given = new Map<string, number>();
   const give = (o: Order, room: (p: ProductItem) => number) => {
@@ -571,7 +606,7 @@ function distributeReady(work: Work, key: string, qty: number, action: string, d
     }
   };
   for (const o of ranked(work)) { if (left <= 0) break; give(o, lineMissing); }
-  for (const o of ranked(work)) { if (left <= 0) break; give(o, p => p.separatedQty!); }
+  if (fillSeparated) for (const o of ranked(work)) { if (left <= 0) break; give(o, p => p.separatedQty!); }
   const allocations: Allocation[] = [];
   for (const [id, n] of given) {
     const o = work.orders.get(id)!;
@@ -605,21 +640,14 @@ export function adjustShelf(
     });
     return { ...r, before, after, received: [], toSurplus: 0, surplusAfter: toInt(surplus) - r.fromSurplus };
   }
-  const work = createWork(allOrders, now);
-  let received: Allocation[] = [];
-  let left = 0;
-  if (after > before) {
-    const r = distributeReady(work, key, after - before, 'Gestão da prateleira',
-      n => `${n}× ${display} colocado(s) na prateleira`);
-    received = r.allocations;
-    left = r.left;
-  }
+  // Colocar na prateleira vira SOBRA (sem pedido). Nenhum pedido pega sozinho — a sobra só vai
+  // para um pedido quando o usuário escolhe usá-la na separação (Demanda de Embalagens).
+  const added = Math.max(0, after - before);
+  void display; void now;
   return {
-    updates: finalize(work, true),
-    originals: [...work.changed].map(id => work.original.get(id)!),
-    allocations: received,
-    before, after, taken: [], lent: [], received,
-    fromSurplus: 0, toSurplus: left, surplusAfter: toInt(surplus) + left,
+    updates: [], originals: [], allocations: [],
+    before, after, taken: [], lent: [], received: [],
+    fromSurplus: 0, toSurplus: added, surplusAfter: toInt(surplus) + added,
   };
 }
 
@@ -709,25 +737,17 @@ function distributeStock(work: Work, key: string, qty: number, action: string, d
 export function adjustStock(
   allOrders: Order[], key: string, newCount: number, stockQty: number, display: string, now: string,
 ): AdjustResult {
+  // Colocar só guarda no Estoque; retirar só tira do Estoque. Nenhum pedido muda — o Estoque só vai
+  // para um pedido quando o usuário escolhe usá-lo na separação (Demanda de Embalagens).
   const before = toInt(stockQty);
   const after = toInt(newCount);
-  const work = createWork(allOrders, now);
-  let received: Allocation[] = [];
-  let left = 0;
-  if (after > before) {
-    const r = distributeStock(work, key, after - before, 'Pegou do Estoque',
-      n => `${n}× ${display} colocado(s) no Estoque (pacotes com zíper — contam como separadas)`);
-    received = r.allocations;
-    left = r.left;
-  }
+  void allOrders; void display; void now;
   return {
-    updates: finalize(work, true),
-    originals: [...work.changed].map(id => work.original.get(id)!),
-    allocations: received,
-    before, after, taken: [], lent: [], received,
+    updates: [], originals: [], allocations: [],
+    before, after, taken: [], lent: [], received: [],
     fromSurplus: after < before ? before - after : 0,
-    toSurplus: left,
-    surplusAfter: after < before ? after : before + left,
+    toSurplus: after > before ? after - before : 0,
+    surplusAfter: after,
   };
 }
 

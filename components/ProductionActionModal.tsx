@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import { Layers, Package, MinusCircle, Loader2, ArrowRight } from 'lucide-react';
+import { Layers, Package, MinusCircle, Loader2, ArrowRight, AlertTriangle } from 'lucide-react';
 import { Order } from '@/lib/types';
 import {
   allocateSeparation, allocateProduction, withdrawFromShelf, OperationResult, WithdrawResult,
@@ -23,9 +23,36 @@ interface Props {
   item: BoardItem;
   orders: Order[];
   surplus: ShelfSurplus;
+  stock?: ShelfSurplus; // "separar": Estoque (pacotes com zíper) que o usuário pode escolher usar
   onClose: () => void;
   onManage?: (matchKey: string) => void; // "retirar": abrir a Gestão da prateleira nesse produto
-  onConfirm: (result: OperationResult, description: string, surplusAfter?: ShelfSurplus) => Promise<void>;
+  onConfirm: (result: OperationResult, description: string, surplusAfter?: ShelfSurplus, stockAfter?: ShelfSurplus) => Promise<void>;
+}
+
+// Escolha "usar ou não" da sobra / do Estoque na separação
+function FreeChoice({ tone, title, detail, value, onChange }: {
+  tone: 'emerald' | 'sky'; title: string; detail: string; value: boolean | null; onChange: (v: boolean) => void;
+}) {
+  const box = tone === 'emerald'
+    ? 'bg-emerald-50 dark:bg-emerald-900/20 border-emerald-200 dark:border-emerald-800'
+    : 'bg-sky-50 dark:bg-sky-900/20 border-sky-200 dark:border-sky-800';
+  const on = tone === 'emerald' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-sky-600 text-white border-sky-600';
+  const btn = (active: boolean) => `flex-1 py-1.5 rounded-lg border text-[11px] font-black transition-colors ${active ? on : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50'}`;
+  return (
+    <div className={`p-3 rounded-2xl border space-y-2 ${box}`}>
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="size-4 shrink-0 text-amber-500 mt-0.5" />
+        <div>
+          <p className="text-xs font-black text-slate-900 dark:text-white">{title}</p>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-bold">{detail}</p>
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <button type="button" onClick={() => onChange(true)} className={btn(value === true)}>Usar</button>
+        <button type="button" onClick={() => onChange(false)} className={btn(value === false)}>Não usar</button>
+      </div>
+    </div>
+  );
 }
 
 const CONFIG: Record<ProductionAction, { title: string; subtitle: string; question: string; icon: React.ElementType; accent: string; button: string }> = {
@@ -101,7 +128,7 @@ export function OrderChips({ title, chips, orders, empty }: {
   );
 }
 
-export default function ProductionActionModal({ action, item, orders, surplus, onClose, onManage, onConfirm }: Props) {
+export default function ProductionActionModal({ action, item, orders, surplus, stock = {}, onClose, onManage, onConfirm }: Props) {
   const cfg = CONFIG[action];
   const Icon = cfg.icon;
   const matchKey = item.matchKey;
@@ -111,6 +138,24 @@ export default function ProductionActionModal({ action, item, orders, surplus, o
   const [qty, setQty] = useState(action === 'retirar' ? 1 : (item.qty || 1));
   const [targetId, setTargetId] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+
+  // ── Separar: sobra da prateleira (prontas) e Estoque (zíper) — o usuário decide se usa ──
+  // A sobra vem primeiro (já está pronta); o Estoque completa; o resto é separado agora.
+  const isSep = action === 'separar';
+  const sobraHere = isSep ? surplusQty(surplus, matchKey) : 0;
+  const stockHere = isSep ? surplusQty(stock, matchKey) : 0;
+  const [useSobra, setUseSobra] = useState<boolean | null>(null);
+  const [useStock, setUseStock] = useState<boolean | null>(null);
+  const sobraUse = useSobra ? Math.min(sobraHere, available) : 0;
+  const stockAsked = stockHere > 0 && available - sobraUse > 0; // sobra já cobre tudo → nem pergunta
+  const stockUse = useStock && stockAsked ? Math.min(stockHere, available - sobraUse) : 0;
+  const freeUse = sobraUse + stockUse;
+  const remaining = Math.max(0, available - freeUse);
+  const choicesPending = isSep && ((sobraHere > 0 && useSobra === null) || (stockAsked && useStock === null));
+  // Mudou a escolha: a quantidade a separar vira "o que ainda falta"
+  React.useEffect(() => {
+    if (isSep) setQty(remaining);
+  }, [isSep, remaining]);
 
   // Pedidos que podem receber as embalagens retiradas: ainda falta item pronto desse produto
   const targets = useMemo(() => {
@@ -127,12 +172,16 @@ export default function ProductionActionModal({ action, item, orders, surplus, o
   }, [action, orders, matchKey]);
 
   const target = targets.find(t => t.id === targetId);
-  const maxQty = Math.max(1, Math.min(available, target ? target.room : available));
-  const safeQty = Math.max(1, Math.min(qty, maxQty));
+  // Separando com sobra/Estoque, as embalagens novas podem ser 0 (tudo veio de lá)
+  const minQty = isSep && freeUse > 0 ? 0 : 1;
+  const maxQty = isSep ? Math.max(minQty, available - freeUse) : Math.max(1, Math.min(available, target ? target.room : available));
+  const safeQty = Math.max(minQty, Math.min(qty, maxQty));
   const surplusHere = surplusQty(surplus, matchKey);
 
-  const run = (now: string): OperationResult & Partial<WithdrawResult> => {
-    if (action === 'separar') return allocateSeparation(orders, matchKey, safeQty, now);
+  const run = (now: string): OperationResult & Partial<WithdrawResult> & { fromStock?: number } => {
+    if (action === 'separar') {
+      return allocateSeparation(orders, matchKey, safeQty, now, { surplus: sobraUse, stock: stockUse, display: displayName });
+    }
     if (action === 'produzir') return allocateProduction(orders, matchKey, safeQty, now);
     return withdrawFromShelf(orders, matchKey, safeQty, {
       targetId: target?.id || null,
@@ -146,26 +195,35 @@ export default function ProductionActionModal({ action, item, orders, surplus, o
 
   const preview = useMemo(() => run(new Date().toISOString()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [orders, matchKey, safeQty, target?.id, action, surplusHere]);
+    [orders, matchKey, safeQty, target?.id, action, surplusHere, sobraUse, stockUse]);
 
   const moves = statusMovesOf(preview);
   const backCount = moves.filter(m => m.back).length;
   const fromSurplus = preview.fromSurplus || 0;
+  const fromStock = preview.fromStock || 0;
   const changesSomething = preview.updates.length > 0 || fromSurplus > 0;
 
   const handleConfirm = async () => {
+    if (choicesPending) return;
     setIsSaving(true);
     try {
       const result = run(new Date().toISOString());
+      const extras = [
+        ...(result.fromSurplus ? [`${result.fromSurplus} da sobra da prateleira`] : []),
+        ...(result.fromStock ? [`${result.fromStock} do Estoque`] : []),
+      ];
       const description = action === 'separar'
-        ? `Separou: ${safeQty}x ${displayName}`
+        ? `Separou: ${safeQty}x ${displayName}${extras.length ? ` + ${extras.join(' + ')}` : ''}`
         : action === 'produzir'
           ? `Embalou: ${safeQty}x ${displayName}`
           : `Retirou da prateleira: ${safeQty}x ${displayName}${target ? ` para ${target.name}` : ' (venda direta)'}`;
-      const surplusAfter = action === 'retirar' && result.fromSurplus
+      const surplusAfter = (action === 'retirar' || action === 'separar') && result.fromSurplus
         ? setSurplusQty(surplus, matchKey, surplusHere - result.fromSurplus)
         : undefined;
-      await onConfirm(result, description, surplusAfter);
+      const stockAfter = action === 'separar' && result.fromStock
+        ? setSurplusQty(stock, matchKey, stockHere - result.fromStock)
+        : undefined;
+      await onConfirm(result, description, surplusAfter, stockAfter);
       onClose();
     } catch {
       // Não gravou (o aviso de erro já apareceu): a janela fica aberta para tentar de novo
@@ -227,19 +285,47 @@ export default function ProductionActionModal({ action, item, orders, surplus, o
             </div>
           )}
 
+          {isSep && sobraHere > 0 && (
+            <FreeChoice
+              tone="emerald"
+              title={`Na prateleira, sem pedido (sobra): ${sobraHere} pronta${sobraHere > 1 ? 's' : ''}`}
+              detail={`Usar a sobra primeiro? Vão ${Math.min(sobraHere, available)} pronta(s) para os pedidos.`}
+              value={useSobra}
+              onChange={setUseSobra}
+            />
+          )}
+          {isSep && stockAsked && (
+            <FreeChoice
+              tone="sky"
+              title={`No Estoque: ${stockHere} pacote${stockHere > 1 ? 's' : ''}`}
+              detail={`Usar o Estoque? Vão ${Math.min(stockHere, available - sobraUse)} pacote(s) como separados.`}
+              value={useStock}
+              onChange={setUseStock}
+            />
+          )}
+          {isSep && freeUse > 0 && (
+            <div className="p-3 rounded-2xl bg-primary/5 border border-primary/20 text-xs font-bold text-slate-700 dark:text-slate-200 space-y-0.5">
+              {sobraUse > 0 && <p>Da sobra da prateleira: {sobraUse}</p>}
+              {stockUse > 0 && <p>Do Estoque: {stockUse}</p>}
+              <p className="text-primary font-black">Faltam separar: {remaining} embalage{remaining === 1 ? 'm' : 'ns'}</p>
+            </div>
+          )}
+
           <div>
-            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-2">{cfg.question}</label>
+            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-2">
+              {isSep && freeUse > 0 ? 'Quantas embalagens você separou agora?' : cfg.question}
+            </label>
             <div className="flex items-center gap-3">
               <button
-                onClick={() => setQty(Math.max(1, safeQty - 1))}
+                onClick={() => setQty(Math.max(minQty, safeQty - 1))}
                 className="size-9 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 font-black text-lg"
               >−</button>
               <input
                 type="number"
-                min={1}
+                min={minQty}
                 max={maxQty}
                 value={safeQty}
-                onChange={e => setQty(parseInt(e.target.value) || 1)}
+                onChange={e => setQty(parseInt(e.target.value) || minQty)}
                 className="flex-1 text-center text-2xl font-black bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl py-2 outline-none focus:border-primary"
               />
               <button
@@ -252,6 +338,9 @@ export default function ProductionActionModal({ action, item, orders, surplus, o
           <div className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700 space-y-2">
             {fromSurplus > 0 && (
               <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Sai da sobra (sem pedido): {fromSurplus}</p>
+            )}
+            {fromStock > 0 && (
+              <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Sai do Estoque: {fromStock}</p>
             )}
             <OrderChips
               title={chipsTitle}
@@ -279,7 +368,8 @@ export default function ProductionActionModal({ action, item, orders, surplus, o
             </button>
             <button
               onClick={handleConfirm}
-              disabled={isSaving || !changesSomething}
+              disabled={isSaving || !changesSomething || choicesPending}
+              title={choicesPending ? 'Escolha se vai usar a sobra / o Estoque' : undefined}
               className={`flex-1 py-2.5 rounded-xl text-white text-sm font-black transition-colors disabled:opacity-50 flex items-center justify-center gap-2 ${backCount > 0 ? 'bg-red-500 hover:bg-red-600' : cfg.button}`}
             >
               {isSaving && <Loader2 className="size-4 animate-spin" />}

@@ -407,7 +407,7 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder,
   const packagingDemandSeparadas = useMemo(() => buildBoard((o, p) => getLineCounts(o, p).sep), [productionOrders]);
 
   // Prontas na prateleira — esteja o pedido em qualquer coluna até Emb. Prontas — mais a sobra
-  // (embalagens prontas sem pedido, que o próximo pedido pega automaticamente)
+  // (embalagens prontas sem pedido; só vão para um pedido se o usuário escolher na separação)
   const onShelf = useMemo(() => {
     const board = buildBoard(shelfUnits);
     for (const [key, entry] of Object.entries(surplus)) {
@@ -663,23 +663,28 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder,
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onUpdateOrder, onApplyProduction]);
 
-  const handleProductionConfirm = useCallback(async (result: OperationResult, description: string, surplusAfter?: ShelfSurplus) => {
-    if (!onUpdateOrder || (result.updates.length === 0 && !surplusAfter)) return;
+  const handleProductionConfirm = useCallback(async (result: OperationResult, description: string, surplusAfter?: ShelfSurplus, stockAfter?: ShelfSurplus) => {
+    if (!onUpdateOrder || (result.updates.length === 0 && !surplusAfter && !stockAfter)) return;
     const tipo = productionAction?.action === 'produzir' ? 'minicard_sep'
       : productionAction?.action === 'retirar' ? 'prateleira'
       : 'minicard';
-    await saveToHistory(tipo, description, result.originals, surplusAfter ? { surplus } : undefined);
+    // "Retornar" precisa da sobra/do Estoque de antes quando a operação mexeu neles
+    const before = surplusAfter || stockAfter
+      ? { ...(surplusAfter ? { surplus } : {}), ...(stockAfter ? { stock } : {}) }
+      : undefined;
+    await saveToHistory(tipo, description, result.originals, before);
     if (onApplyProduction) {
       // A janela só fecha se gravou (o erro já aparece em aviso)
-      if (!(await onApplyProduction(result.updates, { surplus: surplusAfter }))) throw new Error('save failed');
+      if (!(await onApplyProduction(result.updates, { surplus: surplusAfter, stock: stockAfter }))) throw new Error('save failed');
       return;
     }
     for (const updated of result.updates) {
       await onUpdateOrder(updated);
     }
     if (surplusAfter) await saveSurplus(surplusAfter);
+    if (stockAfter) await saveStock(stockAfter);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onUpdateOrder, onApplyProduction, productionAction, saveToHistory, surplus]);
+  }, [onUpdateOrder, onApplyProduction, productionAction, saveToHistory, surplus, stock]);
 
   // Gestão da prateleira / do Estoque: grava pedidos afetados + sobra/Estoque (com "Retornar")
   const handleManagerConfirm = useCallback(async (kind: ShelfManagerKind, result: OperationResult, description: string, freeAfter?: ShelfSurplus) => {
@@ -1204,18 +1209,28 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder,
               const weightMatch = cleanName.match(/(\d+g|\d+kg)/i);
               const weight = weightMatch ? weightMatch[0] : '';
               const coffeeName = cleanName.replace(weight, '').trim();
+              // Sobra = prontas sem pedido. Fica marcada (contorno + selo âmbar) para não se misturar
+              // com o que já pertence a um pedido.
+              const sobra = item.clientes.find(c => c.id === SURPLUS_CLIENT_ID)?.qty || 0;
               return (
                 <button
                   key={item.matchKey}
                   onClick={() => setProductionAction({ action: 'retirar', matchKey: item.matchKey })}
-                  className={`flex flex-col items-center justify-center px-1 py-2 rounded-xl border text-center min-h-[80px] transition-all hover:scale-105 hover:shadow-md active:scale-95 cursor-pointer relative group/shelf ${getCoffeeCardStyle(coffeeName || cleanName)}`}
-                  title="Clique para retirar pacotes da prateleira"
+                  className={`flex flex-col items-center justify-center px-1 py-2 rounded-xl border text-center min-h-[80px] transition-all hover:scale-105 hover:shadow-md active:scale-95 cursor-pointer relative group/shelf ${getCoffeeCardStyle(coffeeName || cleanName)} ${sobra > 0 ? 'ring-2 ring-amber-400' : ''}`}
+                  title={sobra > 0
+                    ? `${item.qty - sobra} de pedidos · ${sobra} de sobra (sem pedido). Clique para retirar.`
+                    : 'Clique para retirar pacotes da prateleira'}
                 >
                   <span className={`text-lg font-black leading-none ${getCoffeeQtyColor(coffeeName || cleanName)}`}>{item.qty}</span>
                   <span className="text-[7px] font-black text-slate-400 uppercase tracking-widest mb-1">un</span>
                   <span className="text-[10px] font-black text-slate-900 dark:text-white leading-tight">{coffeeName || cleanName} {weight}</span>
                   {grind && <span className="text-[9px] font-bold text-primary uppercase">{grind}</span>}
                   {isPersonalizado && <span className="text-[8px] font-bold text-amber-500 uppercase tracking-wide">Pers.</span>}
+                  {sobra > 0 && (
+                    <span className="mt-1 text-[8px] font-black uppercase tracking-wide bg-amber-400 text-white px-1.5 py-0.5 rounded-full">
+                      {sobra} sobra
+                    </span>
+                  )}
                   <MinusCircle className="absolute top-1 right-1 size-3 text-slate-300 opacity-0 group-hover/shelf:opacity-100 transition-opacity" />
                 </button>
               );
@@ -1286,6 +1301,7 @@ export default function Dashboard({ stats, orders: initialOrders, onUpdateOrder,
             item={item}
             orders={productionOrders}
             surplus={surplus}
+            stock={stock}
             onClose={() => setProductionAction(null)}
             onManage={(matchKey) => { setProductionAction(null); setShelfManager({ kind: 'prateleira', key: matchKey }); }}
             onConfirm={handleProductionConfirm}

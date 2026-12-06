@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import { Order, DashboardStats, UserProfile, UserRole, UserPermissions, Lead, CRMStats, AuthorizedEmail, AnalyticsStats, LeadHistory } from './types';
 import { calculateWeightInKg } from './parser';
-import { normalizeOrderUpdate, jumpNeeds, captureSurplus, isProductionStatus, ShelfSurplus, ShelfPlan } from './production';
+import { normalizeOrderUpdate, jumpNeeds, isProductionStatus, ShelfSurplus, ShelfPlan } from './production';
 import { requestShelfDecision } from './shelf-decision';
 import { db, auth } from './firebase';
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, query, setDoc, getDoc, orderBy, where, getDocFromServer, writeBatch, WriteBatch } from 'firebase/firestore';
@@ -383,36 +383,9 @@ export function useOrders() {
       const collectionName = getCollectionName();
       await setDoc(doc(db, collectionName, order.id), sanitizedOrder);
 
-      // Pedido novo pega o que tiver na sobra da prateleira (prontas) e no Estoque (separadas),
-      // por prioridade, como tudo.
-      const hasFree = Object.keys(surplusRef.current).length > 0 || Object.keys(stockRef.current).length > 0;
-      if (isProductionStatus(order.status) && !order.archived && !order.isDeleted && hasFree) {
-        try {
-          const current = [
-            ...ordersRef.current.map(o => pendingRef.current.get(o.id) ?? o).filter(o => o.id !== order.id),
-            order,
-          ];
-          const cap = captureSurplus(current, surplusRef.current, new Date().toISOString(), stockRef.current);
-          if (cap.used.length > 0 || cap.usedStock.length > 0) {
-            await commitProductionBatch(
-              cap.updates.map(o => ({ id: o.id, data: productionFields(o) })),
-              {
-                surplus: cap.used.length > 0 ? cap.surplusAfter : undefined,
-                stock: cap.usedStock.length > 0 ? cap.stockAfter : undefined,
-              },
-              cap.updates,
-            );
-            const parts = [
-              ...(cap.used.length ? [`da sobra da prateleira: ${cap.used.map(u => `${u.qty}× ${u.display}`).join(', ')}`] : []),
-              ...(cap.usedStock.length ? [`do Estoque: ${cap.usedStock.map(u => `${u.qty}× ${u.display}`).join(', ')}`] : []),
-            ];
-            const names = [...new Set(cap.allocations.map(a => a.name))];
-            toast(`Pegou ${parts.join(' · ')} → ${names.join(', ')}`, { duration: 7000 });
-          }
-        } catch (e) {
-          console.warn('[sobra da prateleira] Não foi possível aplicar ao pedido novo:', e);
-        }
-      }
+      // Pedido novo NÃO pega mais a sobra da prateleira nem o Estoque sozinho (dava confusão).
+      // Ele aparece na Demanda de Embalagens; na hora de separar, a janela mostra a sobra e o
+      // Estoque daquele produto e o usuário decide se usa (allocateSeparation).
 
       // Salvar/atualizar cliente no banco e propagar para outros pedidos
       if (order.clientName && typeof window !== 'undefined') {

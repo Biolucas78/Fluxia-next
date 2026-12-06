@@ -268,8 +268,8 @@ export default function ShelfManagerModal({ kind, board, orders, free, initialKe
                   {toFree > 0 && (
                     <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
                       {isShelf
-                        ? `${toFree} fica${toFree > 1 ? 'm' : ''} como sobra na prateleira (o próximo pedido pega automático).`
-                        : `${toFree} fica${toFree > 1 ? 'm' : ''} no Estoque (o próximo pedido pega automático).`}
+                        ? `${toFree} fica${toFree > 1 ? 'm' : ''} como sobra na prateleira — nenhum pedido pega sozinho; você decide usar na separação.`
+                        : `${toFree} fica${toFree > 1 ? 'm' : ''} no Estoque — nenhum pedido pega sozinho; você decide usar na separação.`}
                     </p>
                   )}
                   {(preview.lent?.length || 0) > 0 && (
