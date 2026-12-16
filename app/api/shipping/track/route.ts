@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getCorreiosToken } from '@/lib/correios';
 import { getTotalExpressLegacyTrackingAuthHeader, TOTAL_EXPRESS_SENDER_ID } from '@/lib/totalexpress';
+import { trackFrenet } from '@/lib/frenet-tracking';
 
 // Normaliza datas vindas das APIs de rastreamento para ISO 8601.
 // Aceita string ISO, string brasileira DD/MM/YYYY ou objeto PHP DateTime {date, timezone_type, timezone}.
@@ -377,69 +378,7 @@ async function trackMelhorEnvio(trackingNumber: string) {
   }
 }
 
-async function trackFrenet(trackingNumber: string, shippingServiceCode?: string | null) {
-  const frenetToken = process.env.FRENET_TOKEN;
-  if (!frenetToken) {
-    console.warn('Frenet: Token não configurado para rastreamento.');
-    return null;
-  }
-
-  try {
-    // ShippingServiceCode é obrigatório na doc (TrackingRequest) junto do TrackingNumber —
-    // sem ele, a Frenet não consegue identificar a transportadora pra formatos de código que
-    // não são auto-detectáveis (ex: JadLog), e o rastreio falha silenciosamente.
-    const body: Record<string, string> = { TrackingNumber: trackingNumber };
-    if (shippingServiceCode) body.ShippingServiceCode = shippingServiceCode;
-
-    const response = await fetch('https://api.frenet.com.br/tracking/trackinginfo', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        'token': frenetToken
-      },
-      body: JSON.stringify(body)
-    });
-
-    if (!response.ok) {
-      console.warn(`Frenet Tracking error (${response.status})`);
-      return null;
-    }
-
-    const data = await response.json();
-    console.log('Frenet tracking:', JSON.stringify(data).substring(0, 300));
-
-    const events: any[] = data.TrackingEvents || [];
-    if (!events.length) {
-      console.warn('Frenet: Nenhum evento para', trackingNumber);
-      return null;
-    }
-
-    const history = events.map((e: any) => ({
-      status: e.EventDescription || e.EventType || 'Em trânsito',
-      message: e.EventDescription || 'Em trânsito',
-      date: e.EventDateTime,
-      location: e.EventLocation || ''
-    }));
-
-    const lastEvent = history[0];
-    const isDelivered =
-      lastEvent?.status?.toUpperCase().includes('ENTREGUE') ||
-      lastEvent?.status?.toUpperCase().includes('DELIVERED');
-
-    return {
-      status: lastEvent?.status || 'Em trânsito',
-      message: lastEvent?.message || 'Em trânsito',
-      history,
-      delivered: isDelivered,
-      deliveryDate: null,
-      trackingUrl: data.TrackingUrl || null
-    };
-  } catch (e) {
-    console.error('Frenet tracking error:', e);
-    return null;
-  }
-}
+// Frenet (Correios, JadLog, Loggi, Optimus...): ver lib/frenet-tracking.ts
 
 async function trackTotalExpress(trackingNumber: string) {
   if (!trackingNumber) return null;
@@ -532,8 +471,16 @@ export async function POST(req: Request) {
       return `https://www.siterastreio.com.br/${code}`;
     };
 
+    // PRIORIDADE 0: emitido pela Frenet (qualquer transportadora, inclusive Correios) —
+    // consulta o envio na Frenet pelo shipmentId (acha o código mesmo se o pedido guardou o
+    // ShipmentId no lugar dele) e lê os eventos da API legada ou da página de rastreio.
+    if (shippingProvider === 'frenet' && (trimmedTracking || shipmentId)) {
+      console.log(`Rastreio Frenet: ${trimmedTracking || '-'} (envio ${shipmentId || '-'}, serviço ${frenetServiceCode || 'não informado'})`);
+      result = await trackFrenet(trimmedTracking, frenetServiceCode, shipmentId ? String(shipmentId) : null);
+    }
+
     // PRIORIDADE 1: Código formato Correios
-    if (isCorreiosCode(upperTracking)) {
+    if (!result && isCorreiosCode(upperTracking)) {
       const isOfficialCorreios = shippingProvider === 'correios';
 
       if (isOfficialCorreios) {
@@ -561,12 +508,6 @@ export async function POST(req: Request) {
     if (!result && shipmentId && isUUID(shipmentId) && shippingProvider === 'melhorenvio') {
       console.log(`Rastreio direto via ID Melhor Envio: ${shipmentId}`);
       result = await trackMelhorEnvioById(shipmentId);
-    }
-
-    // PRIORIDADE 3: Frenet (shippingProvider = frenet)
-    if (!result && shippingProvider === 'frenet' && trimmedTracking) {
-      console.log(`Rastreio Frenet: ${trimmedTracking} (serviço ${frenetServiceCode || 'não informado'})`);
-      result = await trackFrenet(trimmedTracking, frenetServiceCode);
     }
 
     // PRIORIDADE 4: Total Express (AWB termina em "tx" ou shippingProvider = totalexpress)

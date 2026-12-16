@@ -580,7 +580,9 @@ export default function OrderDetailsModal({ order, onClose, onUpdateOrder, onArc
           trackingStatus: data.status,
           trackingHistory: data.history,
           deliveryDate: data.deliveryDate,
-          lastTrackingUpdate: new Date().toISOString()
+          lastTrackingUpdate: new Date().toISOString(),
+          // Frenet: pedido que guardou o ShipmentId no lugar do código passa a ter o código real
+          ...(data.trackingCode && data.trackingCode !== order.trackingNumber ? { trackingNumber: data.trackingCode } : {})
         };
 
         // Auto move to delivered if status is delivered
