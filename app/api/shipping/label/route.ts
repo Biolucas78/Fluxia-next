@@ -128,7 +128,22 @@ async function generateTotalExpressLabel(order: any, origin: any, destCpfCnpj: s
     body: JSON.stringify(payload)
   });
 
-  const data = await response.json();
+  // A API fica atrás da Akamai: bloqueio/instabilidade volta uma página HTML ("<HTML><HEAD>..."),
+  // não JSON. Lê como texto para mostrar o motivo em vez de "Unexpected token '<'".
+  const rawText = await response.text();
+  let data: any;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    console.error(`Total Express SmartLabel respondeu sem JSON (HTTP ${response.status}):`, rawText.substring(0, 1500));
+    const title = rawText.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim();
+    const ref = rawText.match(/Reference\s*#?\s*([0-9a-f.]+)/i)?.[1];
+    throw new Error(
+      `A Total Express respondeu com uma página de erro (HTTP ${response.status}` +
+      `${title ? ` — ${title}` : ''}${ref ? `, ref. ${ref}` : ''}) em vez dos dados da etiqueta. ` +
+      'Confira no painel da Total Express se a etiqueta não foi criada antes de tentar de novo.'
+    );
+  }
   console.log('Total Express SmartLabel resposta:', JSON.stringify(data, null, 2));
 
   if (!response.ok && response.status !== 206) {
