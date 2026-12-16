@@ -5,8 +5,7 @@ import { texLabelCache } from '@/lib/texLabelCache';
 import { frenetLabelCache } from '@/lib/frenetLabelCache';
 
 export const dynamic = 'force-dynamic';
-// Mesma região da emissão (label/route.ts): os PDFs ficam em memória lá
-export const preferredRegion = 'iad1';
+// Roda na mesma região da emissão (iad1, ver vercel.json): os PDFs ficam em memória lá
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
