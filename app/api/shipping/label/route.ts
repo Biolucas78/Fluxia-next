@@ -14,6 +14,12 @@ const CORREIOS_CONTRACT = process.env.CORREIOS_CONTRACT;
 // Map global para armazenar base64 da DACE temporariamente
 import { daceCache } from '@/lib/daceCache';
 
+// Emissão roda em Washington (iad1), não em São Paulo (gru1, padrão do vercel.json):
+// a Akamai da Total Express devolve 403 "Access Denied" para chamadas vindas de gru1
+// (confirmado em 2026-12-15). Tem que ser a mesma região de label/download/route.ts,
+// porque o PDF da TEX/Frenet/DACE fica em memória e é buscado por lá.
+export const preferredRegion = 'iad1';
+
 const TEX_SERVICE_CODE: Record<number, string> = { 1: 'EXP', 2: 'ESP', 3: 'STD', 4: 'SXP', 5: 'PRM' };
 
 async function generateTotalExpressLabel(order: any, origin: any, destCpfCnpj: string, destCep: string, totalWeightKg: number) {
