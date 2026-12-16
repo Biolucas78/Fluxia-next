@@ -1,64 +1,18 @@
 import { NextResponse } from 'next/server';
 import { getCorreiosToken } from '@/lib/correios';
-import { daceCache } from '@/lib/daceCache';
-import { texLabelCache } from '@/lib/texLabelCache';
-import { frenetLabelCache } from '@/lib/frenetLabelCache';
+import { serveCachedLabel } from '@/lib/labelCacheResponse';
 
 export const dynamic = 'force-dynamic';
-// Roda na mesma região da emissão (iad1, ver vercel.json): os PDFs ficam em memória lá
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const idRecibo = searchParams.get('idRecibo');
   const tipo = searchParams.get('tipo') || 'rotulo';
 
-  // Handler TEX — etiqueta PDF gerada localmente, armazenada em texLabelCache
-  if (tipo === 'tex') {
-    const token = searchParams.get('token');
-    if (!token) return NextResponse.json({ error: 'Token não informado.' }, { status: 400 });
-    const pdfBuffer = texLabelCache.get(token);
-    if (!pdfBuffer) return NextResponse.json({ error: 'Etiqueta TEX não encontrada ou expirada (30 min).' }, { status: 404 });
-    return new Response(new Uint8Array(pdfBuffer), {
-      headers: {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="etiqueta-tex-${token}.pdf"`
-      }
-    });
-  }
-
-  // Handler Frenet — PDF combinado (etiqueta + declaração) gerado via batch/label/generate,
-  // armazenado em frenetLabelCache
-  if (tipo === 'frenet') {
-    const token = searchParams.get('token');
-    if (!token) return NextResponse.json({ error: 'Token não informado.' }, { status: 400 });
-    const pdfBuffer = frenetLabelCache.get(token);
-    if (!pdfBuffer) return NextResponse.json({ error: 'Etiqueta Frenet não encontrada ou expirada (30 min).' }, { status: 404 });
-    return new Response(new Uint8Array(pdfBuffer), {
-      headers: {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="etiqueta-frenet-${token}.pdf"`
-      }
-    });
-  }
-
-  // Handler especial para DACE - base64 ja em memoria
-  if (tipo === 'dce') {
-    const token = searchParams.get('token');
-    if (!token) {
-      return NextResponse.json({ error: 'Token da DACE nao informado.' }, { status: 400 });
-    }
-    const base64Dace = daceCache.get(token);
-    if (!base64Dace) {
-      return NextResponse.json({ error: 'DACE nao encontrada ou expirada.' }, { status: 404 });
-    }
-    const pdfBuffer = Buffer.from(base64Dace, 'base64');
-    return new Response(pdfBuffer, {
-      headers: {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="dace-${token}.pdf"`
-      }
-    });
-  }
+  // PDFs em memória (TEX/Frenet/DACE). Os links novos vão direto para o GET de
+  // /api/shipping/label (mesma função da emissão); este fica para links antigos.
+  const cached = serveCachedLabel(searchParams);
+  if (cached) return cached;
 
   if (!idRecibo) {
     return NextResponse.json({ error: 'ID do recibo não informado.' }, { status: 400 });

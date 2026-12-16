@@ -2,7 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["gru1"],
   "functions": {
-    "app/api/shipping/label/route.ts": { "regions": ["iad1"] },
-    "app/api/shipping/label/download/route.ts": { "regions": ["iad1"] }
+    "app/api/shipping/label/route.ts": { "regions": ["iad1"] }
   }
 }

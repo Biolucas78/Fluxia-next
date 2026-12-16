@@ -14,11 +14,21 @@ const CORREIOS_CONTRACT = process.env.CORREIOS_CONTRACT;
 // Map global para armazenar base64 da DACE temporariamente
 import { daceCache } from '@/lib/daceCache';
 
+import { serveCachedLabel } from '@/lib/labelCacheResponse';
+
 // Emissão roda em Washington (iad1), não em São Paulo (gru1) — ver "functions" no vercel.json
 // (o `preferredRegion` do Next é ignorado quando o vercel.json define regions).
 // A Akamai da Total Express devolve 403 "Access Denied" para chamadas vindas de gru1
-// (confirmado em 2026-12-15). Tem que ser a mesma região de label/download/route.ts,
-// porque o PDF da TEX/Frenet/DACE fica em memória e é buscado por lá.
+// (confirmado em 2026-12-15).
+
+// Download dos PDFs que a emissão guarda em memória (TEX, Frenet, DACE). Tem que ser
+// AQUI, na mesma função do POST: no Vercel cada rota com config própria vira uma função
+// separada, e /label/download não enxerga esta memória ("Etiqueta TEX não encontrada").
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  return serveCachedLabel(searchParams)
+    ?? NextResponse.json({ error: 'Tipo de etiqueta inválido.' }, { status: 400 });
+}
 
 const TEX_SERVICE_CODE: Record<number, string> = { 1: 'EXP', 2: 'ESP', 3: 'STD', 4: 'SXP', 5: 'PRM' };
 
@@ -422,7 +432,7 @@ async function generateCorreiosLabel(order: any, selectedOption: any, token: str
         if (base64Dace) {
           daceCache.set(prePostageId, base64Dace);
           setTimeout(() => daceCache.delete(prePostageId), 10 * 60 * 1000);
-          data.dceUrl = `/api/shipping/label/download?tipo=dce&token=${encodeURIComponent(prePostageId)}`;
+          data.dceUrl = `/api/shipping/label?tipo=dce&token=${encodeURIComponent(prePostageId)}`;
           console.log('DACE gerada com sucesso. dceUrl:', data.dceUrl);
         } else {
           console.warn('DACE retornou sem dados base64:', JSON.stringify(daceResult));
@@ -720,7 +730,7 @@ export async function POST(req: Request) {
         });
         texLabelCache.set(texData.awb, pdfBuffer);
         setTimeout(() => texLabelCache.delete(texData.awb), 30 * 60 * 1000);
-        labelUrl = `/api/shipping/label/download?tipo=tex&token=${encodeURIComponent(texData.awb)}`;
+        labelUrl = `/api/shipping/label?tipo=tex&token=${encodeURIComponent(texData.awb)}`;
       } catch (pdfErr) {
         console.error('Erro ao gerar PDF etiqueta TEX:', pdfErr);
       }
@@ -1061,7 +1071,7 @@ export async function POST(req: Request) {
           const cacheKey = String(shipmentIdValue);
           frenetLabelCache.set(cacheKey, pdfBuffer);
           setTimeout(() => frenetLabelCache.delete(cacheKey), 30 * 60 * 1000);
-          finalLabelUrl = `/api/shipping/label/download?tipo=frenet&token=${encodeURIComponent(cacheKey)}`;
+          finalLabelUrl = `/api/shipping/label?tipo=frenet&token=${encodeURIComponent(cacheKey)}`;
           // O PDF combinado já inclui a declaração (quando existe) — evita abrir uma segunda janela.
           if (declarationUrl) {
             labelIncludesDeclaration = true;
